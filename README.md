@@ -1,4 +1,4 @@
-# Blazor CRM (ASP.NET Core / .NET 9)
+# Blazor CRM (ASP.NET Core / .NET 10)
 
 A compact but complete CRM sample built with Blazor Server, EF Core (PostgreSQL), ASP.NET Core Identity, JWT, SignalR, Quartz, OpenTelemetry, and a layered architecture.
 
@@ -17,11 +17,11 @@ The solution demonstrates real-world practices: CQRS via MediatR, multi-tenancy,
 ## Features
 
 - Blazor Server UI: Companies, Contacts, Deals, Tasks, Activities, Dashboard and details pages
-- EF Core + PostgreSQL; migrations applied on startup (Database.Migrate)
+- EF Core + PostgreSQL; migrations applied on startup in Development, on request in production
 - ASP.NET Core Identity + roles (Admin/Manager/User), Cookie login (web) and JWT (API)
-- Multi-tenancy via TenantId + global EF filters (claim "tenant")
+- Multi-tenancy by subdomain, with tenant checks on every read and write
 - MediatR pipeline behavior for permissions (PermissionBehavior)
-- SignalR NotificationsHub for realtime notifications
+- Notifications addressed to one user or one tenant, with an authenticated SignalR hub for external clients
 - Quartz scheduled jobs (RemindersSweepJob every 5 min) with persistent store (PostgreSQL)
 - Output caching, Response compression, CORS, Rate limiting, Health checks
 - OpenTelemetry (traces/metrics) with OTLP exporter
@@ -33,66 +33,61 @@ The solution demonstrates real-world practices: CQRS via MediatR, multi-tenancy,
 
 ## Tech stack
 
-- .NET 9, ASP.NET Core, Blazor Server
+- .NET 10, ASP.NET Core, Blazor Server
 - Entity Framework Core (Npgsql)
 - ASP.NET Core Identity, JWT Bearer, Policy scheme (Cookie/JWT)
-- MediatR, Quartz.NET, SignalR
+- MediatR 12 (see [MediatR version](#mediatr-version)), Quartz.NET, SignalR
 - OpenTelemetry (OTLP)
 
 ## Quick start
 
 ### Prerequisites
 
-- .NET 9 SDK
-- PostgreSQL database (local or container)
+- .NET 10 SDK (`global.json` selects the version)
+- Node.js 22 (builds the Tailwind stylesheet)
+- Docker (local PostgreSQL and the integration tests)
 
-### Configuration (appsettings.\*)
+### First run
 
-- ConnectionStrings:DefaultConnection — Npgsql connection string
-- Jwt:Key, Jwt:Issuer, Jwt:Audience — JWT settings
-- Database:AutoMigrate — enable automatic EF migrations (true in Development/Test, false by default in Production)
-- Cors:AllowedOrigins — CORS origins for policy "maui"
-- Seed:AdminEmail / Seed:AdminPassword / Seed:AdminRoles — initial user and roles
-- Quartz:SchemaSqlPath — optional path to the Quartz SQL schema script
-- Attachments:UploadsRootPath — root directory for file storage (relative or absolute)
-- Attachments:MaxFileSizeBytes — max upload size in bytes (default 10MB)
-- Attachments:AllowedContentTypes — allowed MIME types list
+The repository contains no passwords or signing keys. Choose your own and keep them in
+[user secrets](https://learn.microsoft.com/aspnet/core/security/app-secrets), outside the working tree.
 
-Example (appsettings.Development.json):
+```bash
+docker run -d --name blazorcrm-db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD="<db-password>" postgres:17-alpine
 
-```json
-{
-  "ConnectionStrings": {
-    "DefaultConnection": "Host=localhost;Port=5432;Database=blazor_crm;Username=postgres;Password=postgres"
-  },
-  "Jwt": {
-    "Key": "dev-key-please-set",
-    "Issuer": "BlazorCrm",
-    "Audience": "BlazorCrm"
-  },
-  "Cors": {
-    "AllowedOrigins": ["https://localhost:5001", "http://localhost:5000"]
-  },
-  "Attachments": {
-    "UploadsRootPath": "wwwroot/uploads",
-    "MaxFileSizeBytes": 10485760,
-    "AllowedContentTypes": ["image/png", "image/jpeg", "application/pdf"]
-  },
-  "Seed": {
-    "AdminEmail": "admin@local",
-    "AdminPassword": "Admin123$",
-    "AdminRoles": ["Admin"]
-  }
-}
+cd src/Presentation/Crm.Web
+npm ci
+dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;Database=blazor_crm;Username=postgres;Password=<db-password>"
+dotnet user-secrets set "Seed:AdminPassword" "<admin-password>"
+dotnet run --launch-profile https
 ```
 
-Notes:
+Open https://localhost:7125 and sign in as `admin@local` with the password you chose. The database, the schema and
+the demo data are created on the first start. `localhost` is the default tenant; other tenants are at
+`https://<slug>.localhost:7125`.
 
-- In Development, if the connection string is missing, a dev fallback to local PostgreSQL is used.
-- On startup: EF migrations run in Development/Test or when Database:AutoMigrate=true; in Production it is disabled by default.
-- Data Protection keys are stored in the database.
-- Demo data seeding can be toggled with Seed:DemoData (true/false). In Development it defaults to true via appsettings.Development.json.
-- Attachments are stored on disk under the uploads root and only relative paths are persisted in the database.
+### Configuration
+
+| Setting | Purpose |
+| --- | --- |
+| `ConnectionStrings:DefaultConnection` | Npgsql connection string. Required. |
+| `Jwt:Key`, `Jwt:Issuer`, `Jwt:Audience` | Token signing. The key is random per start in Development, required elsewhere (32 bytes or more). |
+| `Jwt:AccessTokenMinutes` | Access token lifetime, 60 by default. |
+| `Session:RevalidationSeconds` | How often a signed-in session is checked again against the database, 300 by default. |
+| `Tenancy:BaseDomain` | Tenants are served at `<slug>.<BaseDomain>`. |
+| `Tenancy:DefaultTenantSlug`, `Tenancy:DefaultTenantName` | The tenant created on the first start. |
+| `Seed:AdminEmail`, `Seed:AdminPassword`, `Seed:AdminRoles` | The first administrator. There is no default password. |
+| `Seed:DemoData` | Adds synthetic demo data. On in Development. |
+| `Database:AutoMigrate` | Applies migrations on startup. Always on in Development. |
+| `Attachments:UploadsRootPath` | Private upload folder, `App_Data/attachments` by default. A folder inside `wwwroot` is refused. |
+| `Attachments:MaxUploadBytes`, `Attachments:AllowedContentTypes` | Upload limits. |
+| `RateLimiting:ApiPermitLimit`, `RateLimiting:AuthPermitLimit` | Requests per minute per user (60) and sign-in attempts per minute per address (10). |
+| `ReverseProxy:KnownProxies`, `ReverseProxy:KnownNetworks`, `ReverseProxy:DirectTls` | Trusted proxy, see [ops.md](ops.md). |
+| `Cors:AllowedOrigins` | Origins for the "maui" CORS policy. |
+| `Quartz:SchemaSqlPath` | Optional path to the Quartz SQL script. |
+
+Outside Development the application refuses to start while a required setting is missing or unsafe. The error lists the
+setting names, never their values.
 
 ## Ops
 
@@ -107,39 +102,34 @@ Place the official Quartz PostgreSQL SQL script at one of:
 - <contentRoot>/quartz_postgres.sql
 - or point to it via configuration: Quartz:SchemaSqlPath
 
-### Run
+### Worker (optional)
 
-- Web (Blazor + API):
-  - `dotnet run --project src/Presentation/Crm.Web/Crm.Web.csproj`
-  - Open https://localhost:<port>
-- Worker (optional):
-  - `dotnet run --project src/Background/Crm.Worker/Crm.Worker.csproj`
-
-Default login (after seed):
-
-- Email: admin@local
-- Password: Admin123$
+`dotnet run --project src/Background/Crm.Worker/Crm.Worker.csproj`
 
 ## Database and migrations
 
 - DbContext: Crm.Infrastructure.Persistence.CrmDbContext
 - Entities: Tenant, Company, Contact, Pipeline, Stage, Deal, Activity, TaskItem, Attachment, Team, UserTeam, RefreshToken, AuditEntry
 - Company/Contact have Tags (List<string>) with a custom ValueComparer and string conversion
-- Global TenantId filters applied to most tables
+- Global TenantId filters on all tenant-owned tables
 - Useful indexes for common queries (e.g., Deal: StageId/OwnerId/CompanyId/ContactId; Activity/TaskItem: RelatedId; etc.)
-- Unified search uses PostgreSQL FTS with stored tsvector columns and GIN indexes. Migration 20260120000000_AddSearchVectors adds unaccent/pg_trgm extensions.
+- Unified search matches with `ILIKE`. The tsvector columns and GIN indexes from migration 20260120000000_AddSearchVectors exist but the query does not use them yet.
 
 Manual EF commands:
 
 - Add migration: `dotnet ef migrations add <Name> -p src/Crm.Infrastructure -s src/Presentation/Crm.Web`
-- Update DB: `dotnet ef database update -p src/Crm.Infrastructure -s src/Presentation/Crm.Web`
+- Update DB (needs `CRM_DB_CONNECTION`): `dotnet ef database update -p src/Crm.Infrastructure -s src/Presentation/Crm.Web`
 
 ## Security and permissions
 
 - Authentication: Cookie (web) and JWT (API). A policy scheme chooses based on Authorization header.
-- Policies/Permissions: see Crm.Application.Security.Permissions and Program.cs
-- Roles: Admin/Manager/User (seeded)
-- Multi-tenancy: ITenantProvider (HttpTenantProvider) reads claim "tenant"; defaults to Guid.Empty when missing
+- Every page requires a signed-in user unless it is marked `[AllowAnonymous]` (see `Components/Pages/_Imports.razor`).
+- Policies/Permissions: see Crm.Application.Security.Permissions and Program.cs. Commands that change data declare `[RequiresPermission]`.
+- Roles: Admin/Manager/User (seeded). A role applies in every tenant the user belongs to, so use separate accounts for people who need different roles per tenant.
+- Tenancy: the host selects the tenant. A cookie or token is accepted only on the host of the tenant it was issued for, also for users who belong to several tenants.
+- Reads use global query filters. Writes pass `TenantWriteGuard`, which rejects foreign records, moving a record to another tenant, and links to records or users of another tenant.
+- Sessions are checked again periodically: a password change, lockout or lost membership ends them, and also stops refresh tokens. Notification hub connections are closed after the same interval (`Session:RevalidationSeconds`, default 300) and must authenticate again. An issued access token stays valid until it expires (`Jwt:AccessTokenMinutes`).
+- Cached responses are stored per tenant and user, and served only after authorization.
 - Antiforgery: HTML form endpoints (/auth/login and /auth/logout) validate antiforgery tokens. The Blazor forms include <AntiforgeryToken /> inside the form body (not in <head>).
 
 ## Performance notes
@@ -149,22 +139,22 @@ Manual EF commands:
 
 ## API (v1) — endpoints and examples
 
-All /api routes are protected and use CORS policy "maui" and fixed-window rate limiting (60 req/min). Use Bearer <accessToken> for protected routes.
+All /api routes are protected and use CORS policy "maui" and fixed-window rate limiting (60 requests per minute and user; excess requests get 429). Use Bearer <accessToken> for protected routes.
 
 Auth
 
 - POST /api/auth/login — issue JWT + refresh token
 - POST /api/auth/refresh — rotate refresh token
-- POST /api/auth/logout — revoke refresh token(s)
+- POST /api/auth/logout — revoke all refresh tokens of the user in this tenant
 
 Example: login (JWT)
 
 ```bash
-curl -X POST https://localhost:5001/api/auth/login \
+curl -X POST https://localhost:7125/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{
     "userName": "admin@local",
-    "password": "Admin123$"
+    "password": "<admin-password>"
   }'
 ```
 
@@ -174,23 +164,23 @@ Response:
 {
   "accessToken": "eyJhbGciOi...",
   "refreshToken": "6cfd...",
-  "expiresIn": 3600
+  "expiresAtUtc": "2026-01-01T12:00:00Z"
 }
 ```
 
 Example: refresh
 
 ```bash
-curl -X POST https://localhost:5001/api/auth/refresh \
+curl -X POST https://localhost:7125/api/auth/refresh \
   -H "Content-Type: application/json" \
   -d '{"refreshToken": "<refreshToken>"}'
 ```
 
-Example: logout (revoke a single refresh token)
+Example: logout
 
 ```bash
-curl -X POST https://localhost:5001/api/auth/logout \
-  -H "Authorization": "Bearer <accessToken>" \
+curl -X POST https://localhost:7125/api/auth/logout \
+  -H "Authorization: Bearer <accessToken>" \
   -H "Content-Type: application/json" \
   -d '{"refreshToken": "<refreshToken>"}'
 ```
@@ -223,7 +213,7 @@ Supported sort keys (defaults shown):
 Example: list companies with filter/sort/paging
 
 ```bash
-curl "https://localhost:5001/api/companies?search=soft&industry=SaaS&sortBy=Name&sortDir=asc&page=1&pageSize=10" \
+curl "https://localhost:7125/api/companies?search=soft&industry=SaaS&sortBy=Name&sortDir=asc&page=1&pageSize=10" \
   -H "Authorization: Bearer <accessToken>"
 ```
 
@@ -247,7 +237,7 @@ Response:
 Example: create company
 
 ```bash
-curl -X POST https://localhost:5001/api/companies \
+curl -X POST https://localhost:7125/api/companies \
   -H "Authorization: Bearer <accessToken>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -262,7 +252,7 @@ Response: `"<new-company-guid>"`
 Example: update company
 
 ```bash
-curl -X PUT https://localhost:5001/api/companies/<id> \
+curl -X PUT https://localhost:7125/api/companies/<id> \
   -H "Authorization: Bearer <accessToken>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -291,12 +281,12 @@ Tasks
 
 Attachments
 
-- GET /attachments/{id} — download attachment
+- GET /attachments/{id} — download attachment (tenant members with the `Attachments.Read` permission)
 
 Example: download attachment
 
 ```bash
-curl -L "https://localhost:5001/attachments/<id>" \
+curl -L "https://localhost:7125/attachments/<id>" \
   -H "Authorization: Bearer <accessToken>" -o file.bin
 ```
 
@@ -315,7 +305,8 @@ Form login (web)
 
 ## Files and attachments
 
-- IAttachmentService with LocalFileStorage. Download: GET /attachments/{id}.
+- IAttachmentService with LocalFileStorage. Files are kept outside `wwwroot` and are only available through GET /attachments/{id}.
+- Upgrading from a version that used `wwwroot/uploads`: move the content of that folder to `Attachments:UploadsRootPath`. The old address now returns 404.
 
 ## UI and safety
 
@@ -325,10 +316,20 @@ Form login (web)
 
 ## Testing
 
-- `dotnet test` (tests/\*)
+- `dotnet test BlazorCrm.sln -c Release`
+- The tests in `tests/Crm.Web.Tests/Postgres` run the application in its production configuration against a disposable PostgreSQL container, with two tenants. They need Docker and fail without it.
+- `dotnet restore` audits direct and transitive packages. CI treats every advisory as an error.
+
+## MediatR version
+
+MediatR 13 and later is dual-licensed (RPL-1.5 or a commercial licence). This project uses 12.5.0, the last release
+under Apache-2.0, so the repository can stay MIT-licensed without a licence key. That version gets no further updates.
+MediatR is only used for `IRequest`, `IRequestHandler` and `IPipelineBehavior`; if 12.5.0 ever becomes a problem, replace it
+with a source-generated MIT alternative or a small in-house dispatcher.
 
 ## Troubleshooting
 
 - Missing Quartz tables: add/point to quartz_postgres.sql (see Quartz schema above)
-- Missing Jwt:Key in Production: set a value (otherwise startup throws InvalidOperationException)
-- DB connection: set ConnectionStrings:DefaultConnection
+- "Refusing to start in ...": fix the listed settings, see [ops.md](ops.md)
+- DB connection: set ConnectionStrings:DefaultConnection in user secrets or the environment
+- Build fails in `npm run build:css`: run `npm ci` in `src/Presentation/Crm.Web`

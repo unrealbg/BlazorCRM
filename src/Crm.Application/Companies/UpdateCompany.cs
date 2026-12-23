@@ -26,8 +26,11 @@ namespace Crm.Application.Companies
 
         public async Task<bool> Handle(UpdateCompany r, CancellationToken ct)
         {
-            var c = new Company { Id = r.Id, Name = r.Name, Industry = r.Industry, Tags = (r.Tags ?? Array.Empty<string>()).ToList() };
-            await _svc.UpsertAsync(c, ct);
+            var current = await _svc.GetByIdAsync(r.Id, ct);
+            current.Name = r.Name;
+            current.Industry = r.Industry;
+            current.Tags = (r.Tags ?? Array.Empty<string>()).ToList();
+            await _svc.UpsertAsync(current, ct);
             return true;
         }
     }

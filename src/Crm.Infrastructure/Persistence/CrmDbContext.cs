@@ -230,20 +230,21 @@ namespace Crm.Infrastructure.Persistence
             });
         }
 
-        public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+        public override int SaveChanges(bool acceptAllChangesOnSuccess)
         {
-            var tenantOwnedEntries = ChangeTracker.Entries<ITenantOwned>()
-                .Where(entry => entry.State == EntityState.Added && entry.Entity.TenantId == Guid.Empty)
-                .ToList();
-
-            if (tenantOwnedEntries.Count > 0)
+            // The tenant checks need the database, so tenant data has a single, asynchronous way in.
+            // Infrastructure that saves synchronously (the DataProtection key ring) holds no tenant data.
+            if (ChangeTracker.Entries<ITenantOwned>().Any(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted))
             {
-                var tenantIdCurrentForNew = _tenantProvider.TenantId;
-                foreach (var entry in tenantOwnedEntries)
-                {
-                    entry.Entity.TenantId = tenantIdCurrentForNew;
-                }
+                throw new NotSupportedException("Tenant data must be saved with SaveChangesAsync.");
             }
+
+            return base.SaveChanges(acceptAllChangesOnSuccess);
+        }
+
+        public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+        {
+            await TenantWriteGuard.EnforceAsync(this, _tenantProvider.CurrentTenantId, cancellationToken);
 
             foreach (var entry in ChangeTracker.Entries<Crm.Domain.Common.IHasCreatedAt>())
             {
@@ -251,23 +252,15 @@ namespace Crm.Infrastructure.Persistence
                 {
                     entry.Entity.CreatedAtUtc = DateTime.UtcNow;
                 }
+                else if (entry.State == EntityState.Modified)
+                {
+                    var createdAt = entry.Property(e => e.CreatedAtUtc);
+                    createdAt.CurrentValue = createdAt.OriginalValue;
+                }
             }
 
             ChangeTracker.DetectChanges();
-            Guid tenantIdCurrent = Guid.Empty;
-            var needsAuditFallbackTenant = ChangeTracker.Entries()
-                .Any(e => e.Entity is BaseEntity && e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted && e.Entity is not ITenantOwned);
-            if (needsAuditFallbackTenant)
-            {
-                try
-                {
-                    tenantIdCurrent = _tenantProvider.TenantId;
-                }
-                catch
-                {
-                    tenantIdCurrent = Guid.Empty;
-                }
-            }
+            var tenantIdCurrent = _tenantProvider.CurrentTenantId ?? Guid.Empty;
             var now = DateTime.UtcNow;
             var audits = new List<AuditEntry>();
             foreach (var entry in ChangeTracker.Entries().Where(e => e.Entity is BaseEntity && e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted))
@@ -304,7 +297,7 @@ namespace Crm.Infrastructure.Persistence
                 await AuditEntries.AddRangeAsync(audits, cancellationToken);
             }
 
-            return await base.SaveChangesAsync(cancellationToken);
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         }
     }
 }

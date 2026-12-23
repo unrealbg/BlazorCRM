@@ -1,12 +1,12 @@
 namespace Crm.Web.Components.Pages
 {
+    using Crm.Application.Common.Multitenancy;
     using Crm.Application.Services;
     using Crm.Contracts.Paging;
     using Crm.Domain.Entities;
     using Crm.Domain.Enums;
 
     using Microsoft.AspNetCore.Components;
-    using Microsoft.AspNetCore.Identity;
 
     using System;
     using System.Collections.Generic;
@@ -21,7 +21,7 @@ namespace Crm.Web.Components.Pages
         ITaskService Service { get; set; } = default!;
 
         [Inject] 
-        UserManager<IdentityUser> UserManager { get; set; } = default!;
+        ITenantUserDirectory UserDirectory { get; set; } = default!;
 
         bool _loading = true;
         string? _filter;
@@ -29,7 +29,7 @@ namespace Crm.Web.Components.Pages
         string? _priority;
         string? _status;
         List<TaskItem> _items = new();
-        List<IdentityUser> _users = new();
+        IReadOnlyList<TenantUser> _users = [];
 
         protected override async Task OnInitializedAsync() => await Reload();
 
@@ -38,7 +38,7 @@ namespace Crm.Web.Components.Pages
             _loading = true;
             try
             {
-                _users = UserManager.Users.ToList();
+                _users = await UserDirectory.GetUsersAsync();
 
                 Guid? ownerId = null;
                 if (!string.IsNullOrEmpty(_ownerFilter) && Guid.TryParse(_ownerFilter, out var parsedOwner))
@@ -104,10 +104,7 @@ namespace Crm.Web.Components.Pages
 
             var id = ownerId.Value.ToString();
             var u = _users.FirstOrDefault(x => x.Id == id);
-            return u is null ? id : DisplayName(u);
+            return u is null ? id : u.DisplayName;
         }
-
-        static string DisplayName(IdentityUser u)
-          => string.IsNullOrWhiteSpace(u.Email) ? (u.UserName ?? u.Id) : u.Email!;
     }
 }

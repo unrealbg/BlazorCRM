@@ -47,9 +47,8 @@
   let searchOverlayInput = null;
   let searchOverlayPanel = null;
   function openSearchOverlay() {
-    searchOverlayEl = searchOverlayEl || qs("#searchOverlay");
-    searchOverlayInput = searchOverlayInput || qs("#searchOverlayInput");
-    searchOverlayPanel = searchOverlayPanel || qs("#searchOverlayResults");
+    // Blazor replaces the prerendered elements when the page becomes interactive.
+    if (!searchOverlayEl?.isConnected) wireSearchOverlay();
     if (!searchOverlayEl || !searchOverlayInput || !searchOverlayPanel) return;
     searchOverlayEl.classList.remove("hidden");
     searchOverlayInput.focus();
@@ -154,20 +153,15 @@
   }
 
   function wireUserMenu() {
-    const btn = qs("#userMenuBtn");
-    const menu = qs("#userMenu");
-    if (!btn || !menu) return;
-
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      menu.classList.toggle("hidden");
-    });
-
+    // Delegated, because Blazor replaces the prerendered elements when the page becomes interactive.
     document.addEventListener("click", (e) => {
-      if (menu.classList.contains("hidden")) return;
-      if (e.target.closest("#userMenu") || e.target.closest("#userMenuBtn"))
-        return;
-      menu.classList.add("hidden");
+      const menu = qs("#userMenu");
+      if (!menu) return;
+      if (e.target.closest("#userMenuBtn")) {
+        menu.classList.toggle("hidden");
+      } else if (!e.target.closest("#userMenu")) {
+        menu.classList.add("hidden");
+      }
     });
   }
 
@@ -215,7 +209,14 @@
         "crm-search-row px-3 py-2 rounded-lg cursor-pointer flex flex-col gap-1 " +
         (idx === selected ? "bg-white/60 dark:bg-slate-700/50" : "");
       row.dataset.url = item.url;
-      row.innerHTML = `<div class="text-sm font-medium">${item.title}</div><div class="text-xs text-slate-500">${item.subtitle ?? item.type}</div>`;
+      // Titles are user data: always set them as text, never as HTML.
+      const title = document.createElement("div");
+      title.className = "text-sm font-medium";
+      title.textContent = item.title;
+      const subtitle = document.createElement("div");
+      subtitle.className = "text-xs text-slate-500";
+      subtitle.textContent = item.subtitle ?? item.type;
+      row.append(title, subtitle);
       row.addEventListener("mouseenter", () => {
         selected = idx;
         renderGrouped(sectionItems);
@@ -352,14 +353,14 @@
         close();
       }
     });
+  }
 
-    const openBtn = qs("#openSearchOverlay");
-    if (openBtn) {
-      openBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        openSearchOverlay();
-      });
-    }
+  function wireSearchButton() {
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#openSearchOverlay")) return;
+      e.preventDefault();
+      openSearchOverlay();
+    });
   }
 
   window.applyTheme = applyTheme;
@@ -407,7 +408,7 @@
     wireUserMenu();
     wireNotifications();
     wireSearchShortcut();
-    wireSearchOverlay();
+    wireSearchButton();
     const year = document.getElementById("year");
     if (year) year.textContent = new Date().getFullYear();
 

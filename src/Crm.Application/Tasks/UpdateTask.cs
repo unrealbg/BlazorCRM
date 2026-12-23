@@ -3,8 +3,11 @@ namespace Crm.Application.Tasks
     using FluentValidation;
     using MediatR;
     using Crm.Application.Services;
+    using Crm.Application.Security;
+    using Crm.Application.Common.Behaviors;
     using Crm.Domain.Enums;
 
+    [RequiresPermission(Permissions.Tasks_Write)]
     public sealed record UpdateTask(Guid Id, string Title, DateTime? DueAt, Guid? OwnerId, RelatedToType RelatedTo, Guid? RelatedId, TaskPriority Priority, TaskStatus Status) : IRequest<bool>;
 
     public sealed class UpdateTaskValidator : AbstractValidator<UpdateTask>

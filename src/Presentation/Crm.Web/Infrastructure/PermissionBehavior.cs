@@ -1,21 +1,21 @@
 namespace Crm.Web.Infrastructure;
 
 using System.Reflection;
+using Crm.Application.Common.Abstractions;
 using Crm.Application.Common.Behaviors;
 using Crm.Application.Security;
 using MediatR;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 
 public sealed class PermissionBehavior<TReq, TRes> : IPipelineBehavior<TReq, TRes>
     where TReq : notnull
 {
     private readonly IPermissionEvaluator _evaluator;
-    private readonly IHttpContextAccessor _ctx;
-    public PermissionBehavior(IPermissionEvaluator evaluator, IHttpContextAccessor ctx)
+    private readonly ICurrentPrincipal _principal;
+
+    public PermissionBehavior(IPermissionEvaluator evaluator, ICurrentPrincipal principal)
     {
         _evaluator = evaluator;
-        _ctx = ctx;
+        _principal = principal;
     }
 
     public async Task<TRes> Handle(TReq request, RequestHandlerDelegate<TRes> next, CancellationToken ct)
@@ -26,7 +26,7 @@ public sealed class PermissionBehavior<TReq, TRes> : IPipelineBehavior<TReq, TRe
             return await next();
         }
 
-        var user = _ctx.HttpContext?.User;
+        var user = _principal.User;
         foreach (var a in attrs)
         {
             if (user?.Identity?.IsAuthenticated != true)

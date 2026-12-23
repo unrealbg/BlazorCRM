@@ -76,6 +76,8 @@ namespace Crm.Web.Tests.Files
             {
                 user = new IdentityUser { UserName = "admin@local", Email = "admin@local", EmailConfirmed = true };
                 await userManager.CreateAsync(user, "Admin123$");
+                await scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>().CreateAsync(new IdentityRole("User"));
+                await userManager.AddToRoleAsync(user, "User");
             }
 
             var claims = await userManager.GetClaimsAsync(user);
@@ -143,6 +145,8 @@ namespace Crm.Web.Tests.Files
 
                 var blobRef = await storage.SaveAsync(content, "Report 2026.txt", "text/plain", factory.TenantId, "demo", CancellationToken.None);
 
+                var company = new Company { Id = Guid.NewGuid(), TenantId = factory.TenantId, Name = "Acme" };
+                db.Companies.Add(company);
                 var attachment = new Attachment
                 {
                     Id = Guid.NewGuid(),
@@ -150,8 +154,8 @@ namespace Crm.Web.Tests.Files
                     FileName = "Report 2026.txt",
                     ContentType = "text/plain",
                     BlobRef = blobRef,
-                    RelatedTo = Crm.Domain.Enums.RelatedToType.Deal,
-                    RelatedId = Guid.NewGuid()
+                    RelatedTo = Crm.Domain.Enums.RelatedToType.Company,
+                    RelatedId = company.Id
                 };
 
                 await db.Attachments.AddAsync(attachment);

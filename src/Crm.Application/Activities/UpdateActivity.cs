@@ -3,8 +3,11 @@ namespace Crm.Application.Activities
     using FluentValidation;
     using MediatR;
     using Crm.Application.Services;
+    using Crm.Application.Security;
+    using Crm.Application.Common.Behaviors;
     using Crm.Domain.Enums;
 
+    [RequiresPermission(Permissions.Activities_Write)]
     public sealed record UpdateActivity(Guid Id, ActivityType Type, Guid? RelatedId, DateTime? DueAt, ActivityStatus Status, string? Notes) : IRequest<bool>;
 
     public sealed class UpdateActivityValidator : AbstractValidator<UpdateActivity>

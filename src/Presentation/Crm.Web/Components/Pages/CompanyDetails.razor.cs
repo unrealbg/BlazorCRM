@@ -3,10 +3,12 @@ namespace Crm.Web.Components.Pages
     using Crm.Application.Services;
     using Crm.Domain.Entities;
     using Crm.Domain.Enums;
+    using Crm.Infrastructure.Files;
     using Crm.Web.Components;
 
     using Microsoft.AspNetCore.Components;
     using Microsoft.AspNetCore.Components.Forms;
+    using Microsoft.JSInterop;
 
     using System;
     using System.Collections.Generic;
@@ -23,6 +25,9 @@ namespace Crm.Web.Components.Pages
 
         [Inject]
         IAttachmentService Attachments { get; set; } = default!;
+
+        [Inject]
+        IJSRuntime Js { get; set; } = default!;
 
         Company? _company;
         bool _loading = true;
@@ -69,7 +74,16 @@ namespace Crm.Web.Components.Pages
             }
 
             using var stream = file.OpenReadStream(long.MaxValue);
-            await Attachments.UploadAsync(stream, file.Name, file.ContentType ?? "application/octet-stream", RelatedToType.Company, Id);
+            try
+            {
+                await Attachments.UploadAsync(stream, file.Name, file.ContentType ?? "application/octet-stream", RelatedToType.Company, Id);
+            }
+            catch (AttachmentStorageException ex)
+            {
+                await Js.InvokeVoidAsync("showToast", ex.Message, "error");
+                return;
+            }
+
             _attachments = (await Attachments.GetForAsync(RelatedToType.Company, Id)).ToList();
         }
 

@@ -1,86 +1,56 @@
 namespace Crm.Web.Services;
 
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.SignalR.Client;
-using Microsoft.Extensions.Logging;
+using System.Security.Claims;
+using Crm.Application.Common.Abstractions;
+using Crm.Application.Common.Multitenancy;
+using Crm.Application.Notifications;
 
-public sealed record NotificationDto(string Title, string Body, string Severity);
-
-public sealed class NotificationsService : IAsyncDisposable
+/// <summary>
+/// Notifications of the user behind the current circuit. The components run on the server, so they
+/// subscribe in process; the SignalR hub serves external clients.
+/// </summary>
+public sealed class NotificationsService : IDisposable
 {
-    private readonly NavigationManager _nav;
-    private readonly ILogger<NotificationsService> _logger;
-    private HubConnection? _hub;
-    private bool _isStarting;
+    private readonly INotificationService _notifications;
+    private readonly ICurrentPrincipal _principal;
+    private IDisposable? _subscription;
 
-    public event Action<NotificationDto>? Received;
-
-    public NotificationsService(NavigationManager nav, ILogger<NotificationsService> logger)
+    public NotificationsService(INotificationService notifications, ICurrentPrincipal principal)
     {
-        _nav = nav;
-        _logger = logger;
+        _notifications = notifications;
+        _principal = principal;
     }
 
-    public async Task StartAsync()
+    /// <summary>Raised when a notification arrives and when one is marked as read.</summary>
+    public event Action? Changed;
+
+    private NotificationAudience? Audience
+        => _principal.User.GetActiveTenantId() is Guid tenantId && _principal.User?.FindFirstValue(ClaimTypes.NameIdentifier) is { Length: > 0 } userId
+            ? new NotificationAudience(tenantId, userId)
+            : null;
+
+    public void Start()
     {
-        if (_isStarting) return;
-        
-        if (_hub is not null && _hub.State == HubConnectionState.Connected)
+        if (_subscription is null && Audience is { } audience)
         {
-            return;
-        }
-
-        _isStarting = true;
-
-        try
-        {
-            _hub = new HubConnectionBuilder()
-                .WithUrl(_nav.ToAbsoluteUri("/hubs/notifications"))
-                .WithAutomaticReconnect(new[] { TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10) })
-                .ConfigureLogging(logging =>
-                {
-                    logging.SetMinimumLevel(LogLevel.Warning);
-                })
-                .Build();
-
-            _hub.Reconnecting += error =>
-            {
-                _logger.LogInformation("SignalR reconnecting...");
-                return Task.CompletedTask;
-            };
-
-            _hub.Reconnected += connectionId =>
-            {
-                _logger.LogInformation("SignalR reconnected");
-                return Task.CompletedTask;
-            };
-
-            _hub.Closed += error =>
-            {
-                _logger.LogWarning("SignalR connection closed: {Error}", error?.Message);
-                return Task.CompletedTask;
-            };
-
-            _hub.On<NotificationDto>("notify", n => Received?.Invoke(n));
-            
-            await _hub.StartAsync();
-            _logger.LogInformation("SignalR connection established");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to start SignalR connection");
-        }
-        finally
-        {
-            _isStarting = false;
+            _subscription = _notifications.Subscribe(audience, _ => Changed?.Invoke());
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public async Task<IReadOnlyList<NotificationItem>> GetRecentAsync(int take, CancellationToken ct)
+        => Audience is { } audience ? await _notifications.GetRecentAsync(audience, take, ct) : [];
+
+    public async Task<int> GetUnreadCountAsync(CancellationToken ct)
+        => Audience is { } audience ? await _notifications.GetUnreadCountAsync(audience, ct) : 0;
+
+    public async Task MarkAsReadAsync(Guid id, CancellationToken ct)
     {
-        if (_hub is not null)
+        if (Audience is { } audience)
         {
-            await _hub.DisposeAsync();
+            await _notifications.MarkAsReadAsync(audience, id, ct);
+            Changed?.Invoke();
         }
     }
+
+    public void Dispose() => _subscription?.Dispose();
 }

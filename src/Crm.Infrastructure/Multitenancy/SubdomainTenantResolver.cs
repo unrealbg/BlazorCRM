@@ -16,7 +16,6 @@ namespace Crm.Infrastructure.Multitenancy
         private readonly string _baseDomain;
         private readonly string _devHostSuffix;
         private readonly string? _defaultTenantSlug;
-        private readonly string _defaultTenantName;
         private readonly IHostEnvironment _env;
 
         private sealed class NullTenantProvider : ITenantProvider
@@ -33,7 +32,6 @@ namespace Crm.Infrastructure.Multitenancy
             _baseDomain = configuration["Tenancy:BaseDomain"] ?? string.Empty;
             _devHostSuffix = configuration["Tenancy:DevHostSuffix"] ?? "localhost";
             _defaultTenantSlug = configuration["Tenancy:DefaultTenantSlug"];
-            _defaultTenantName = configuration["Tenancy:DefaultTenantName"] ?? "Demo";
             _env = env;
         }
 
@@ -65,6 +63,7 @@ namespace Crm.Infrastructure.Multitenancy
                 }
             }
 
+            slug = slug.ToLowerInvariant();
             using var db = new CrmDbContext(_dbOptions, new NullTenantProvider());
             var tenant = await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Slug == slug);
             if (tenant is null && isDev && !string.IsNullOrWhiteSpace(_defaultTenantSlug)
@@ -72,22 +71,6 @@ namespace Crm.Infrastructure.Multitenancy
             {
                 slug = _defaultTenantSlug;
                 tenant = await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Slug == slug);
-            }
-
-            if (tenant is null)
-            {
-                if (_env.IsEnvironment("Testing") && !string.IsNullOrWhiteSpace(_defaultTenantSlug)
-                    && string.Equals(slug, _defaultTenantSlug, StringComparison.OrdinalIgnoreCase))
-                {
-                    tenant = new Tenant
-                    {
-                        Id = Guid.NewGuid(),
-                        Slug = slug,
-                        Name = _defaultTenantName
-                    };
-                    await db.Tenants.AddAsync(tenant);
-                    await db.SaveChangesAsync();
-                }
             }
 
             if (tenant is null)

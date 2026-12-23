@@ -1,10 +1,10 @@
 namespace Crm.Web.Components
 {
+    using Crm.Application.Common.Multitenancy;
     using Crm.Application.Services;
     using Crm.Domain.Enums;
 
     using Microsoft.AspNetCore.Components;
-    using Microsoft.AspNetCore.Identity;
     using Microsoft.JSInterop;
 
     using System;
@@ -27,7 +27,7 @@ namespace Crm.Web.Components
         IActivityService Service { get; set; } = default!;
 
         [Inject] 
-        UserManager<IdentityUser> UserManager { get; set; } = default!;
+        ITenantUserDirectory UserDirectory { get; set; } = default!;
 
         Modal _modal = default!;
         ConfirmModal _confirm = default!;
@@ -37,11 +37,11 @@ namespace Crm.Web.Components
         string? _notes;
         DateTime? _dueLocal;
         string? _owner;
-        List<IdentityUser> _users = new();
+        IReadOnlyList<TenantUser> _users = [];
 
         public async void Show(Guid? id)
         {
-            _users = UserManager.Users.ToList();
+            _users = await UserDirectory.GetUsersAsync();
             _id = id ?? Guid.Empty;
 
             if (_id == Guid.Empty)
@@ -137,8 +137,5 @@ namespace Crm.Web.Components
                 await OnSaved.InvokeAsync();
             }
         }
-
-        static string DisplayName(IdentityUser u)
-          => string.IsNullOrWhiteSpace(u.Email) ? (u.UserName ?? u.Id) : u.Email!;
     }
 }

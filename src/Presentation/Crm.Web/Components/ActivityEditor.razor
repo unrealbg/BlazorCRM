@@ -24,7 +24,7 @@
         <option value="">Unassigned</option>
         @foreach (var u in _users)
         {
-          <option value="@u.Id">@DisplayName(u)</option>
+          <option value="@u.Id">@u.DisplayName</option>
         }
       </select>
       <input class="input md:col-span-2" placeholder="Notes" @bind="_notes" required />

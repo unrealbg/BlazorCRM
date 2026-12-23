@@ -2,7 +2,8 @@
 
 ## Overview
 
-Full-screen mobile notifications panel with SignalR real-time updates, graceful reconnection handling, and mark-as-read functionality.
+Full-screen mobile notifications panel with real-time updates and mark-as-read. A notification is always addressed to one
+user or to one tenant; there is no broadcast to everyone.
 
 ## Components
 
@@ -11,7 +12,7 @@ Full-screen mobile notifications panel with SignalR real-time updates, graceful 
 - **Mobile**: Full-screen panel with bottom sheet behavior
 - **Desktop**: Centered modal (480px max-width, 70vh max-height)
 - **Features**:
-  - Real-time notification updates via SignalR
+  - Real-time notification updates
   - Mark individual notifications as read
   - Severity chips (Info, Success, Warning, Error)
   - Relative timestamps (e.g., "5m ago", "2h ago")
@@ -23,22 +24,19 @@ Full-screen mobile notifications panel with SignalR real-time updates, graceful 
 - Bell icon with unread count badge
 - Opens NotificationsPanel on click
 - Badge hidden when count is 0
-- Refreshes unread count when panel opens
+- Updates when a notification arrives or is read
 
 ### NotificationsService.cs
 
-- SignalR hub connection with automatic reconnect
-- Reconnect intervals: 0s, 2s, 5s, 10s
-- Logging level set to Warning (no spam)
-- Connection lifecycle events logged appropriately
+- Scoped to a Blazor circuit; reads the user and tenant of that circuit
+- Subscribes to `INotificationService` in process, because the components already run on the server
 
 ### INotificationService / InMemoryNotificationService
 
-- **AddAsync**: Add notification with severity
-- **GetRecentAsync**: Retrieve latest N notifications
-- **MarkAsReadAsync**: Mark notification as read by ID
-- **GetUnreadCountAsync**: Get count of unread notifications
-- In-memory storage (max 100 items)
+- **PublishAsync(tenantId, userId, ...)**: store and push to one user, or to the whole tenant when `userId` is null
+- **GetRecentAsync / GetUnreadCountAsync / MarkAsReadAsync**: always for a `NotificationAudience` (tenant and user); the read state is kept per user
+- **Subscribe**: in-process updates for one audience
+- In-memory storage (max 100 items per tenant), lost on restart
 
 ## Styling
 
@@ -69,26 +67,18 @@ Full-screen mobile notifications panel with SignalR real-time updates, graceful 
 ### Sending Notifications (Server-side)
 
 ```csharp
-// Inject services
-INotificationService notifSvc
-IHubContext<NotificationsHub> hub
+// To one user
+await notifications.PublishAsync(tenantId, userId, "Deal", "Deal won!", "Success");
 
-// Add to storage
-await notifSvc.AddAsync("Deal won!", "Success");
-
-// Broadcast to all connected clients
-await hub.Clients.All.SendAsync("notify", new {
-    Title = "CRM",
-    Body = "Deal won!",
-    Severity = "Success"
-});
+// To everyone in the tenant
+await notifications.PublishAsync(tenantId, null, "Deal", "Deal won!", "Success");
 ```
 
 ### Testing Notifications (Development)
 
 ```bash
-# Using dev endpoint (only available in Development environment)
-curl -X POST "http://localhost:5000/api/dev/notify?message=Test&severity=Info"
+# Development only. Needs an administrator token and notifies the tenant of that token.
+curl -X POST "https://localhost:7125/api/dev/notify?message=Test&severity=Info" -H "Authorization: Bearer <accessToken>"
 ```
 
 ## API
@@ -96,40 +86,19 @@ curl -X POST "http://localhost:5000/api/dev/notify?message=Test&severity=Info"
 ### SignalR Hub
 
 - **Endpoint**: `/hubs/notifications`
-- **Method**: `notify(NotificationDto)`
-- **NotificationDto**: `{ Title: string, Body: string, Severity: string }`
+- **Authentication**: cookie or bearer token of the tenant of the host. Anonymous connections are rejected.
+- **Groups**: assigned by the server from the validated claims (tenant, and user within the tenant)
+- **Method**: `notify({ title, body, severity })`
 
 ### Dev Endpoint (Development only)
 
 - **POST** `/api/dev/notify?message=string&severity=string`
 - **Returns**: `{ message: "Notification sent" }`
-- Adds notification to storage and broadcasts to all clients
-
-## Configuration
-
-### Reconnection Policy
-
-```csharp
-.WithAutomaticReconnect(new[] {
-    TimeSpan.Zero,           // Immediate
-    TimeSpan.FromSeconds(2), // After 2s
-    TimeSpan.FromSeconds(5), // After 5s
-    TimeSpan.FromSeconds(10) // After 10s
-})
-```
-
-### Logging
-
-```csharp
-.ConfigureLogging(logging => {
-    logging.SetMinimumLevel(LogLevel.Warning);
-})
-```
+- Requires the Admin role and notifies only the caller's tenant
 
 ## Future Enhancements
 
 - Persistent storage (Database)
-- User-specific notifications (per-tenant filtering)
 - Push notifications for mobile apps
 - Notification preferences/settings
 - Bulk mark-all-as-read

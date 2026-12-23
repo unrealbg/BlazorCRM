@@ -3,7 +3,10 @@ namespace Crm.Application.Attachments
     using FluentValidation;
     using MediatR;
     using Crm.Application.Services;
+    using Crm.Application.Security;
+    using Crm.Application.Common.Behaviors;
 
+    [RequiresPermission(Permissions.Attachments_Write)]
     public sealed record DeleteAttachment(Guid Id) : IRequest<bool>;
 
     public sealed class DeleteAttachmentValidator : AbstractValidator<DeleteAttachment>

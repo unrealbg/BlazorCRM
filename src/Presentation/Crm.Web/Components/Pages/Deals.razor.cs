@@ -1,5 +1,6 @@
 namespace Crm.Web.Components.Pages
 {
+    using Crm.Application.Common.Multitenancy;
     using Crm.Application.Services;
     using Crm.Contracts.Paging;
     using Crm.Domain.Entities;
@@ -8,7 +9,6 @@ namespace Crm.Web.Components.Pages
 
     using Microsoft.AspNetCore.Components;
     using Microsoft.AspNetCore.Components.Web;
-    using Microsoft.AspNetCore.Identity;
     using Microsoft.EntityFrameworkCore;
 
     using System;
@@ -34,10 +34,8 @@ namespace Crm.Web.Components.Pages
         IContactService ContactService { get; set; } = default!;
 
         [Inject]
-        UserManager<IdentityUser> UserManager { get; set; } = default!;
+        ITenantUserDirectory UserDirectory { get; set; } = default!;
 
-        [Inject]
-        IServiceScopeFactory ScopeFactory { get; set; } = default!;
 
         bool _loading = true;
         List<Pipeline> _pipelines = new();
@@ -55,7 +53,7 @@ namespace Crm.Web.Components.Pages
         Dictionary<Guid, string> _stageNameMap = new();
         Dictionary<Guid, string> _companyNames = new();
         Dictionary<Guid, string> _contactNames = new();
-        List<IdentityUser> _users = new();
+        IReadOnlyList<TenantUser> _users = [];
         HashSet<Guid> _expandedDealIds = new();
         Deal? _moveDeal;
         bool _showMoveSheet;
@@ -115,7 +113,7 @@ namespace Crm.Web.Components.Pages
 
                                 if (ct.IsCancellationRequested) return;
 
-                                _users = await LoadUsersAsync(ct);
+                                _users = await UserDirectory.GetUsersAsync(ct);
                                 if (ct.IsCancellationRequested) return;
                                 await LoadCompanyNamesAsync(deals, ct);
                                 await LoadContactNamesAsync(deals, ct);
@@ -378,20 +376,10 @@ namespace Crm.Web.Components.Pages
 
             var id = ownerId.Value.ToString();
             var user = _users.FirstOrDefault(u => u.Id == id);
-            return user is null ? id : DisplayName(user);
+            return user is null ? id : user.DisplayName;
         }
 
-        static string DisplayName(IdentityUser u)
-          => string.IsNullOrWhiteSpace(u.Email) ? (u.UserName ?? u.Id) : u.Email!;
-
         static string ContactDisplayName(Contact c) => $"{c.FirstName} {c.LastName}";
-
-                async Task<List<IdentityUser>> LoadUsersAsync(CancellationToken ct)
-                {
-                        using var scope = ScopeFactory.CreateScope();
-                        var manager = scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>();
-                    return await manager.Users.ToListAsync(ct);
-                }
 
                 public void Dispose()
                 {

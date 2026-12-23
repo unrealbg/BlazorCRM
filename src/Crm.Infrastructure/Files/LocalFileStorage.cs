@@ -22,21 +22,36 @@ namespace Crm.Infrastructure.Files
                 : (_options.MaxFileSizeBytes > 0 ? _options.MaxFileSizeBytes : 10 * 1024 * 1024);
             _maxFileNameLength = _options.MaxFileNameLength > 0 ? _options.MaxFileNameLength : 120;
 
-            var baseRoot = env.WebRootPath ?? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
-            var configured = _options.UploadsRootPath;
-            var root = string.IsNullOrWhiteSpace(configured)
-                ? Path.Combine(baseRoot, "uploads")
-                : (Path.IsPathRooted(configured)
-                    ? configured
-                    : Path.Combine(env.ContentRootPath ?? Directory.GetCurrentDirectory(), configured));
+            _root = ResolveRoot(_options.UploadsRootPath, env.ContentRootPath);
+            if (IsInsideWebRoot(_root, env.ContentRootPath, env.WebRootPath))
+            {
+                throw new InvalidOperationException("Attachments:UploadsRootPath must be outside the public web root.");
+            }
 
-            _root = Path.GetFullPath(root);
             _rootPrefix = _root.EndsWith(Path.DirectorySeparatorChar)
                 ? _root
                 : _root + Path.DirectorySeparatorChar;
             _pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
             Directory.CreateDirectory(_root);
+        }
+
+        public static string ResolveRoot(string? configured, string? contentRoot)
+        {
+            var path = string.IsNullOrWhiteSpace(configured) ? AttachmentStorageOptions.DefaultUploadsRootPath : configured;
+            return Path.GetFullPath(Path.Combine(string.IsNullOrEmpty(contentRoot) ? Directory.GetCurrentDirectory() : contentRoot, path));
+        }
+
+        public static bool IsInsideWebRoot(string root, string? contentRoot, string? webRoot)
+        {
+            // WebRootPath is empty when the folder does not exist yet; it would still be served once created.
+            var publicRoot = string.IsNullOrEmpty(webRoot)
+                ? Path.Combine(string.IsNullOrEmpty(contentRoot) ? Directory.GetCurrentDirectory() : contentRoot, "wwwroot")
+                : webRoot;
+            var relative = Path.GetRelativePath(Path.GetFullPath(publicRoot), root);
+            return !Path.IsPathRooted(relative)
+                && relative != ".."
+                && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
         }
 
         public async Task<string> SaveAsync(Stream content, string fileName, string contentType, Guid tenantId, string tenantSlug, CancellationToken ct)
@@ -52,8 +67,17 @@ namespace Crm.Infrastructure.Files
             var dir = Path.GetDirectoryName(fullPath) ?? _root;
             Directory.CreateDirectory(dir);
 
-            using var fs = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-            await CopyToAsyncWithLimit(content, fs, ct);
+            try
+            {
+                await using var fs = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+                await CopyToAsyncWithLimit(content, fs, ct);
+            }
+            catch
+            {
+                File.Delete(fullPath);
+                throw;
+            }
+
             return relativePath.Replace(Path.DirectorySeparatorChar, '/');
         }
 

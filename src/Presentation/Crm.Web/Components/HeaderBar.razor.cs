@@ -1,6 +1,5 @@
 namespace Crm.Web.Components
 {
-    using Crm.Application.Notifications;
     using Microsoft.AspNetCore.Components;
     using Microsoft.JSInterop;
     using System;
@@ -20,15 +19,18 @@ namespace Crm.Web.Components
         IServiceProvider Services { get; set; } = default!;
 
         [Inject]
-        INotificationService NotificationService { get; set; } = default!;
+        Crm.Web.Services.NotificationsService NotificationService { get; set; } = default!;
 
         [Inject]
         Crm.Web.Services.MobileNavState MobileNav { get; set; } = default!;
         protected override async Task OnInitializedAsync()
         {
             _cts = new CancellationTokenSource();
+            NotificationService.Changed += OnNotificationsChanged;
             await UpdateUnreadCountAsync();
         }
+
+        private void OnNotificationsChanged() => InvokeAsync(UpdateUnreadCountAsync);
 
         private async Task UpdateUnreadCountAsync()
         {
@@ -69,6 +71,7 @@ namespace Crm.Web.Components
 
         public void Dispose()
         {
+            NotificationService.Changed -= OnNotificationsChanged;
             _cts?.Cancel();
             _cts?.Dispose();
         }

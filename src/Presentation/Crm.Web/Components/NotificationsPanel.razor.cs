@@ -14,10 +14,7 @@ namespace Crm.Web.Components
         private CancellationTokenSource? _cts;
 
         [Inject]
-        public INotificationService NotificationService { get; set; } = default!;
-
-        [Inject]
-        public NotificationsService SignalRService { get; set; } = default!;
+        public NotificationsService NotificationService { get; set; } = default!;
 
         [Inject]
         public IJSRuntime JS { get; set; } = default!;
@@ -29,14 +26,13 @@ namespace Crm.Web.Components
         {
             _cts = new CancellationTokenSource();
 
-            SignalRService.Received += OnNotificationReceived;
-
-            await SignalRService.StartAsync();
+            NotificationService.Changed += OnNotificationsChanged;
+            NotificationService.Start();
 
             await LoadNotificationsAsync();
         }
 
-        private void OnNotificationReceived(NotificationDto dto)
+        private void OnNotificationsChanged()
         {
             InvokeAsync(async () =>
             {
@@ -64,13 +60,13 @@ namespace Crm.Web.Components
         public async Task OpenPanel()
         {
             await LoadNotificationsAsync();
-            await JS.InvokeVoidAsync("eval", "document.getElementById('notificationsPanel')?.classList.remove('hidden')");
+            await JS.InvokeVoidAsync("openModal", "notificationsPanel");
             StateHasChanged();
         }
 
         private async Task ClosePanel()
         {
-            await JS.InvokeVoidAsync("eval", "document.getElementById('notificationsPanel')?.classList.add('hidden')");
+            await JS.InvokeVoidAsync("closeModal", "notificationsPanel");
         }
 
         private async Task MarkAsRead(Guid id)
@@ -119,7 +115,7 @@ namespace Crm.Web.Components
 
         public void Dispose()
         {
-            SignalRService.Received -= OnNotificationReceived;
+            NotificationService.Changed -= OnNotificationsChanged;
             _cts?.Cancel();
             _cts?.Dispose();
         }

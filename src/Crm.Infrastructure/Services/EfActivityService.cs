@@ -8,9 +8,9 @@ namespace Crm.Infrastructure.Services
 
     public class EfActivityService : IActivityService
     {
-        private readonly CrmDbContext _db;
+        private readonly IDbContextFactory<CrmDbContext> _contexts;
 
-        public EfActivityService(CrmDbContext db) => _db = db;
+        public EfActivityService(IDbContextFactory<CrmDbContext> contexts) => _contexts = contexts;
 
         public async Task<PagedResult<Activity>> GetPageAsync(
             PagedRequest request,
@@ -19,7 +19,8 @@ namespace Crm.Infrastructure.Services
             Crm.Domain.Enums.ActivityStatus? status = null,
             CancellationToken ct = default)
         {
-            IQueryable<Activity> q = _db.Activities.AsNoTracking();
+            await using var db = _contexts.CreateDbContext();
+            IQueryable<Activity> q = db.Activities.AsNoTracking();
             if (relatedId is Guid rid)
             {
                 q = q.Where(a => a.RelatedId == rid);
@@ -59,44 +60,47 @@ namespace Crm.Infrastructure.Services
             return new PagedResult<Activity>(items, total, page, pageSize);
         }
 
-        public async Task<Activity> GetByIdAsync(Guid id, CancellationToken ct = default) =>
-            await _db.Activities.FindAsync(new object?[] { id }, ct)
+        public async Task<Activity> GetByIdAsync(Guid id, CancellationToken ct = default)
+        {
+            await using var db = _contexts.CreateDbContext();
+            return await db.Activities.FindAsync(new object?[] { id }, ct)
             ?? throw new KeyNotFoundException("Activity not found");
+        }
 
         public async Task<Activity> UpsertAsync(Activity activity, CancellationToken ct = default)
         {
+            await using var db = _contexts.CreateDbContext();
             if (activity.Id == Guid.Empty)
             {
                 activity.Id = Guid.NewGuid();
-                await _db.Activities.AddAsync(activity, ct);
+                await db.Activities.AddAsync(activity, ct);
             }
             else
             {
-                var existing = await _db.Activities.AsTracking().FirstOrDefaultAsync(a => a.Id == activity.Id, ct);
+                var existing = await db.Activities.AsTracking().FirstOrDefaultAsync(a => a.Id == activity.Id, ct);
                 if (existing is null)
                 {
-                    await _db.Activities.AddAsync(activity, ct);
+                    throw new KeyNotFoundException("Activity not found");
                 }
-                else
-                {
-                    _db.Entry(existing).CurrentValues.SetValues(activity);
-                }
+
+                db.Entry(existing).CurrentValues.SetValues(activity);
             }
 
-            await _db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(ct);
             return activity;
         }
 
         public async Task<bool> DeleteAsync(Guid id, CancellationToken ct = default)
         {
-            var entity = await _db.Activities.FindAsync(new object?[] { id }, ct);
+            await using var db = _contexts.CreateDbContext();
+            var entity = await db.Activities.FindAsync(new object?[] { id }, ct);
             if (entity is null)
             {
                 return false;
             }
 
-            _db.Activities.Remove(entity);
-            await _db.SaveChangesAsync(ct);
+            db.Activities.Remove(entity);
+            await db.SaveChangesAsync(ct);
             return true;
         }
     }

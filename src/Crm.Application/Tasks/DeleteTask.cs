@@ -3,7 +3,10 @@ namespace Crm.Application.Tasks
     using FluentValidation;
     using MediatR;
     using Crm.Application.Services;
+    using Crm.Application.Security;
+    using Crm.Application.Common.Behaviors;
 
+    [RequiresPermission(Permissions.Tasks_Write)]
     public sealed record DeleteTask(Guid Id) : IRequest<bool>;
 
     public sealed class DeleteTaskValidator : AbstractValidator<DeleteTask>

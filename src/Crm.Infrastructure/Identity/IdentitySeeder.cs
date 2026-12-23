@@ -7,11 +7,15 @@ namespace Crm.Infrastructure.Identity
     using Microsoft.EntityFrameworkCore;
     using Microsoft.Extensions.Configuration;
     using Microsoft.Extensions.DependencyInjection;
+    using Microsoft.Extensions.Hosting;
     using Microsoft.Extensions.Logging;
     using Microsoft.Extensions.Options;
 
     public static class IdentitySeeder
     {
+        /// <summary>The admin password that used to be published in this repository's README.</summary>
+        public const string PublishedAdminPassword = "Admin123$";
+
         private sealed class IdentitySeederLog { }
         private sealed class SeedTenantProvider : ITenantProvider
         {
@@ -26,6 +30,7 @@ namespace Crm.Infrastructure.Identity
             var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
             var userManager = scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>();
             var logger = scope.ServiceProvider.GetRequiredService<ILogger<IdentitySeederLog>>();
+            var environment = scope.ServiceProvider.GetRequiredService<IHostEnvironment>();
             var options = scope.ServiceProvider.GetRequiredService<IOptions<TenantOptions>>().Value;
             var dbOptions = scope.ServiceProvider.GetRequiredService<DbContextOptions<CrmDbContext>>();
 
@@ -74,12 +79,23 @@ namespace Crm.Infrastructure.Identity
             }
 
             var adminEmail = configuration["Seed:AdminEmail"] ?? "admin@local";
-            var adminPassword = configuration["Seed:AdminPassword"] ?? "Admin123$";
+            var adminPassword = configuration["Seed:AdminPassword"];
             var adminRolesCfg = configuration.GetSection("Seed:AdminRoles").Get<string[]>() ?? new[] { "Admin" };
 
             var admin = await userManager.FindByEmailAsync(adminEmail);
             if (admin is null)
             {
+                if (string.IsNullOrWhiteSpace(adminPassword))
+                {
+                    if (environment.IsDevelopment())
+                    {
+                        logger.LogWarning("No admin user was created. Set Seed:AdminPassword (for example with 'dotnet user-secrets') and restart.");
+                        return;
+                    }
+
+                    throw new InvalidOperationException("Seed:AdminPassword is required to create the first admin user.");
+                }
+
                 admin = new IdentityUser
                 {
                     UserName = adminEmail,
@@ -97,6 +113,11 @@ namespace Crm.Infrastructure.Identity
             }
             else
             {
+                if (!environment.IsDevelopment() && await userManager.CheckPasswordAsync(admin, PublishedAdminPassword))
+                {
+                    throw new InvalidOperationException("The existing admin user still has the publicly known default password. Change it before starting.");
+                }
+
                 logger.LogInformation("Admin user '{AdminEmail}' already exists.", adminEmail);
             }
 

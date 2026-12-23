@@ -1,0 +1,92 @@
+namespace Crm.Web.Tests.Security
+{
+    using Crm.Web.Infrastructure;
+    using Microsoft.Extensions.Configuration;
+    using Microsoft.Extensions.FileProviders;
+    using Microsoft.Extensions.Hosting;
+
+    public class DeploymentConfigurationTests
+    {
+        private static readonly string ContentRoot = Path.Combine(Path.GetTempPath(), "blazorcrm-config");
+
+        private static Dictionary<string, string?> Valid() => new()
+        {
+            ["ConnectionStrings:DefaultConnection"] = "Host=db;Database=crm;Username=crm_app;Password=9f4c1f0e7a",
+            ["Jwt:Key"] = "q8Zr1mXc5vT0nYb7Lk3Wd9Hs2Pf6Jg4AeRuVi+Mo/=",
+            ["Jwt:Issuer"] = "BlazorCrm",
+            ["Jwt:Audience"] = "BlazorCrmClients",
+            ["Tenancy:BaseDomain"] = "crm.demo.test",
+            ["AllowedHosts"] = "*.crm.demo.test",
+            ["ReverseProxy:KnownNetworks"] = "172.28.0.0/16"
+        };
+
+        private static IReadOnlyList<string> Errors(params (string Key, string? Value)[] changes)
+        {
+            var settings = Valid();
+            foreach (var (key, value) in changes)
+            {
+                settings[key] = value;
+            }
+
+            return DeploymentConfiguration.GetErrors(new ConfigurationBuilder().AddInMemoryCollection(settings).Build(), ContentRoot, null);
+        }
+
+        [Fact]
+        public void Complete_Configuration_Is_Accepted()
+        {
+            Assert.Empty(Errors());
+            Assert.Empty(Errors(("ReverseProxy:KnownNetworks", null), ("ReverseProxy:DirectTls", "true")));
+        }
+
+        [Theory]
+        [InlineData("ConnectionStrings:DefaultConnection", null)]
+        [InlineData("ConnectionStrings:DefaultConnection", "Host=db;Database=crm;Username=postgres;Password=postgres")]
+        [InlineData("ConnectionStrings:DefaultConnection", "Host=db;Database=crm;Username=postgres")]
+        [InlineData("ConnectionStrings:DefaultConnection", "not a connection string")]
+        [InlineData("Jwt:Key", "")]
+        [InlineData("Jwt:Key", "short")]
+        [InlineData("Jwt:Key", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+        [InlineData("Jwt:Issuer", null)]
+        [InlineData("Jwt:Audience", " ")]
+        [InlineData("Jwt:AccessTokenMinutes", "100000")]
+        [InlineData("Session:RevalidationSeconds", "-1")]
+        [InlineData("Tenancy:BaseDomain", "crm.yourdomain.com")]
+        [InlineData("AllowedHosts", "crm.demo.test;*")]
+        [InlineData("Attachments:UploadsRootPath", "wwwroot/uploads")]
+        [InlineData("Seed:AdminPassword", "Short1!")]
+        [InlineData("Cors:AllowedOrigins:0", "*")]
+        [InlineData("ReverseProxy:KnownNetworks", "0.0.0.0/0")]
+        [InlineData("ReverseProxy:KnownNetworks", "::/0")]
+        [InlineData("ReverseProxy:KnownNetworks", "garbage")]
+        [InlineData("ReverseProxy:KnownProxies:0", "0.0.0.0")]
+        [InlineData("ForwardedHeaders_Enabled", "true")]
+        public void Unsafe_Value_Is_Reported_By_Name_Only(string key, string? value)
+        {
+            var error = Assert.Single(Errors((key, value)));
+
+            Assert.Contains(key.Split(":0")[0], error, StringComparison.OrdinalIgnoreCase);
+            if (value is { Length: > 5 } and not "wwwroot/uploads")
+            {
+                Assert.DoesNotContain(value, error);
+            }
+        }
+
+        [Fact]
+        public void Testing_Environment_Is_Refused_For_The_Published_Application()
+        {
+            var testing = new Env("Testing");
+
+            Assert.Throws<InvalidOperationException>(() => DeploymentConfiguration.EnsureTestingIsInProcess(testing, typeof(Program).Assembly));
+            DeploymentConfiguration.EnsureTestingIsInProcess(testing, typeof(DeploymentConfigurationTests).Assembly);
+            DeploymentConfiguration.EnsureTestingIsInProcess(new Env("Production"), typeof(Program).Assembly);
+        }
+
+        private sealed class Env(string name) : IHostEnvironment
+        {
+            public string EnvironmentName { get; set; } = name;
+            public string ApplicationName { get; set; } = "Crm.Web";
+            public string ContentRootPath { get; set; } = ContentRoot;
+            public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+        }
+    }
+}

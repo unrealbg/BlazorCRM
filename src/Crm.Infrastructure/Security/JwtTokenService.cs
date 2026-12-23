@@ -10,6 +10,8 @@ namespace Crm.Infrastructure.Security
 
     public sealed class JwtTokenService : ITokenService
     {
+        private const int DefaultAccessTokenMinutes = 60;
+
         private readonly IConfiguration _cfg;
         private static string Hash(string value)
         {
@@ -24,7 +26,8 @@ namespace Crm.Infrastructure.Security
         {
             var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_cfg["Jwt:Key"]!));
             var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-            var expires = DateTime.UtcNow.AddHours(8);
+            var minutes = _cfg.GetValue<int?>("Jwt:AccessTokenMinutes") ?? DefaultAccessTokenMinutes;
+            var expires = DateTime.UtcNow.AddMinutes(minutes);
 
             var claims = new List<Claim>
             {

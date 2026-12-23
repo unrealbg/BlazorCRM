@@ -21,7 +21,9 @@
     <div class="space-y-2">
       <div class="flex items-center justify-between">
         <div class="text-xl font-semibold">@_task.Title</div>
-        <button class="btn btn-muted" @onclick="() => _editModal.Show()">Edit</button>
+        <AuthorizeView Policy="@Permissions.Tasks_Write">
+          <button class="btn btn-muted" @onclick="() => _editModal.Show()">Edit</button>
+        </AuthorizeView>
       </div>
       @if (_task.DueAt is not null)
       {
@@ -33,10 +35,11 @@
   }
 </div>
 
+<AuthorizeView Policy="@Permissions.Tasks_Write">
 <Modal @ref="_editModal" Title="Edit task">
   @if (_task is not null)
   {
-    <EditForm Model="_task" OnValidSubmit="SaveAsync">
+    <EditForm Model="_task" Context="_" OnValidSubmit="SaveAsync">
       <DataAnnotationsValidator />
       <div class="space-y-2">
         <input class="input" @bind="_task.Title" />
@@ -63,5 +66,6 @@
     </EditForm>
   }
 </Modal>
+</AuthorizeView>
 
 

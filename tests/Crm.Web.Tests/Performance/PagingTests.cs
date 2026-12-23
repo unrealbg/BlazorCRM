@@ -38,7 +38,7 @@ namespace Crm.Web.Tests.Performance
 
             await db.SaveChangesAsync();
 
-            var svc = new EfCompanyService(db);
+            var svc = new EfCompanyService(new TenantDbContextFactory(options, new TestTenantProvider { TenantId = tenantId }));
             var page1 = await svc.SearchAsync(new PagedRequest
             {
                 Page = 1,
@@ -86,7 +86,7 @@ namespace Crm.Web.Tests.Performance
 
             await db.SaveChangesAsync();
 
-            var svc = new EfCompanyService(db);
+            var svc = new EfCompanyService(new TenantDbContextFactory(options, new TestTenantProvider { TenantId = tenantId }));
             var request = new PagedRequest
             {
                 Page = 1,
@@ -119,7 +119,7 @@ namespace Crm.Web.Tests.Performance
             db.Companies.Add(new Crm.Domain.Entities.Company { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Zulu" });
             await db.SaveChangesAsync();
 
-            var svc = new EfCompanyService(db);
+            var svc = new EfCompanyService(new TenantDbContextFactory(options, new TestTenantProvider { TenantId = tenantId }));
             var asc = await svc.SearchAsync(new PagedRequest
             {
                 Page = 1,

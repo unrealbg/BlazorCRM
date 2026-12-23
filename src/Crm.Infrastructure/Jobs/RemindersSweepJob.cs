@@ -3,9 +3,7 @@ namespace Crm.Infrastructure.Jobs
     using Crm.Application.Notifications;
     using Crm.Application.Common.Multitenancy;
     using Crm.Domain.Enums;
-    using Crm.Infrastructure.Notifications;
     using Crm.Infrastructure.Persistence;
-    using Microsoft.AspNetCore.SignalR;
     using Microsoft.EntityFrameworkCore;
     using Microsoft.Extensions.DependencyInjection;
     using Microsoft.Extensions.Logging;
@@ -28,7 +26,6 @@ namespace Crm.Infrastructure.Jobs
             using var scope = _sp.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<CrmDbContext>();
             var notifier = scope.ServiceProvider.GetRequiredService<INotificationService>();
-            var hub = scope.ServiceProvider.GetRequiredService<IHubContext<NotificationsHub>>();
             var tenantAccessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
 
             var now = DateTime.UtcNow;
@@ -53,9 +50,8 @@ namespace Crm.Infrastructure.Jobs
                     foreach (var a in dueActivities)
                     {
                         var msg = $"Activity {a.Type} due at {a.DueAt:yyyy-MM-dd HH:mm} (Status: {a.Status})";
-                        await notifier.AddAsync(msg, a.DueAt < now ? "Error" : "Warning");
-                        await hub.Clients.All.SendAsync("notify", new { title = "Activity", body = msg, severity = a.DueAt < now ? "Error" : "Warning" });
-                        _logger.LogInformation(msg);
+                        await notifier.PublishAsync(tenant.Id, a.OwnerId?.ToString(), "Activity", msg, a.DueAt < now ? "Error" : "Warning");
+                        _logger.LogInformation("Reminder published for activity {ActivityId} in tenant {TenantId}.", a.Id, tenant.Id);
                     }
 
                     var dueTasks = await db.Tasks.AsNoTracking()
@@ -67,9 +63,8 @@ namespace Crm.Infrastructure.Jobs
                     foreach (var t in dueTasks)
                     {
                         var msg = $"Task '{t.Title}' due {t.DueAt:yyyy-MM-dd HH:mm} (Priority: {t.Priority})";
-                        await notifier.AddAsync(msg, t.DueAt < now ? "Error" : "Warning");
-                        await hub.Clients.All.SendAsync("notify", new { title = "Task", body = msg, severity = t.DueAt < now ? "Error" : "Warning" });
-                        _logger.LogInformation(msg);
+                        await notifier.PublishAsync(tenant.Id, t.OwnerId?.ToString(), "Task", msg, t.DueAt < now ? "Error" : "Warning");
+                        _logger.LogInformation("Reminder published for task {TaskId} in tenant {TenantId}.", t.Id, tenant.Id);
                     }
                 }
             }

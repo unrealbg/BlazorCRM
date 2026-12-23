@@ -2,7 +2,7 @@
 @using Crm.Contracts.Paging
 @using Crm.Domain.Enums
 @using Crm.UI.Components
-@using Microsoft.AspNetCore.Identity
+@using Crm.Application.Common.Multitenancy
 @using Crm.Application.Security
 
 <div class="space-y-3">
@@ -57,14 +57,14 @@
   IActivityService Service { get; set; } = default!;
 
   [Inject] 
-  UserManager<IdentityUser> UserManager { get; set; } = default!;
+  ITenantUserDirectory UserDirectory { get; set; } = default!;
 
   bool _loading = true;
   List<ActivityTimelineItem> _items = new();
   string? _filterType;
   string? _filterStatus;
 
-  List<IdentityUser> _users = new();
+  IReadOnlyList<TenantUser> _users = [];
 
   ActivityEditor _editor = default!;
   ConfirmModal _confirm = default!;
@@ -100,7 +100,7 @@
 
   protected override async Task OnParametersSetAsync()
   {
-    _users = UserManager.Users.ToList();
+    _users = await UserDirectory.GetUsersAsync();
     await Reload();
   }
 
@@ -155,9 +155,6 @@
   string OwnerName(Guid id)
   {
     var u = _users.FirstOrDefault(x => x.Id == id.ToString());
-    return u is null ? id.ToString() : DisplayName(u);
+    return u is null ? id.ToString() : u.DisplayName;
   }
-
-  static string DisplayName(IdentityUser u)
-    => string.IsNullOrWhiteSpace(u.Email) ? (u.UserName ?? u.Id) : u.Email!;
 }
