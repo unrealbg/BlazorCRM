@@ -44,3 +44,11 @@ RUN apk upgrade --no-cache \
     && addgroup -g 10001 -S caddy && adduser -u 10001 -S -D -H -G caddy caddy \
     && chown -R caddy:caddy /data && chmod -R go-rwx /data
 USER 10001:10001
+
+# The official PostgreSQL with the package fixes that its newest image lacks. PostgreSQL, musl and ICU stay as they are, so existing volumes fit.
+# gosu only changes from root to another user, and it is built with an old Go. This image starts as postgres, so nothing calls it;
+# started as root, the official entry point stops with "gosu: not found".
+FROM postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325 AS postgres
+RUN apk add --no-cache 'busybox>=1.38.0-r13' 'ssl_client>=1.38.0-r13' 'krb5-libs>=1.22.5-r0' \
+    && rm /usr/local/bin/gosu
+USER 70:70

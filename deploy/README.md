@@ -31,6 +31,8 @@ Everything below runs on the server, in a clone of this repository.
 export TAG=$(git rev-parse --short=12 HEAD)
 docker build -f deploy/Dockerfile --target app -t blazorcrm-app:$TAG .
 docker build -f deploy/Dockerfile --target proxy -t blazorcrm-proxy:$TAG .
+docker build -f deploy/Dockerfile --target postgres -t blazorcrm-postgres:17.12-1 .   # the tag that compose.yaml names
+# scan the three images, see Update: the packages are those of the day of the build
 
 cd deploy
 cp .env.example .env      # fill in; IMAGE_TAG is the value of $TAG; DEMO_SANDBOX=true for the interactive demo
@@ -97,26 +99,43 @@ Health checks run inside the containers. `/health/*` answers 404 from outside, b
 
 ```bash
 ./backup.sh                                   # prints the folder of the backup
-git pull                                      # then build both images with the new tag, as above
+git pull                                      # then build app and proxy with the new tag, as above; postgres only if compose.yaml names a new one
 # set IMAGE_TAG in .env to the new tag; note the old one
 docker compose run --rm demo-app --migrate
 docker compose run --rm private-app --migrate
 docker compose up -d --wait
 ```
 
-The base images are pinned by digest and get no fixes by themselves. Update the digests in `Dockerfile` and `compose.yaml` about once a month,
-raise the minimum package versions beside them, build with `--pull --no-cache` (a cached layer brings no new fixes), and scan both images before `up`:
+The base images are pinned by digest and get no fixes by themselves. Update the digests in `Dockerfile` about once a month, raise the minimum package
+versions beside them, build with `--pull --no-cache` (a cached layer brings no new fixes), and scan all three images before `up`. For a new database
+image also raise its tag in `compose.yaml` and here (`17.12-2`), so that the previous one stays available:
 
 ```bash
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --severity HIGH,CRITICAL blazorcrm-app:$TAG
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --severity HIGH,CRITICAL blazorcrm-proxy:$TAG
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --severity HIGH,CRITICAL blazorcrm-postgres:17.12-1
 ```
 
 Caddy is built here from its own release 2.11.9, because the official binary of that release contains Go modules with known vulnerabilities. `caddy/go.mod`
 and `caddy/go.sum` fix the modules. When a newer official image scans clean, use its digest, delete the stage `caddy-build` and the folder `caddy`, and
 put `setcap -r /usr/bin/caddy` back in place of the copied binary: the official file has a capability that these containers do not allow.
 
+The database image is the official one with three fixed packages and without `gosu`. When a newer official image scans clean, name it in `compose.yaml`,
+delete `pull_policy: never` below it and the stage `postgres`. Stay on PostgreSQL 17 with Alpine: another major version cannot read the volumes, and Debian sorts text differently.
+
 ## Roll back
+
+- **Only the database image is at fault:** the official image reads the same volumes. Pull it, name it in `.env`, and start; the data stays:
+
+  ```bash
+  docker pull postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+  echo 'DB_IMAGE=postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325' >> .env
+  docker compose up -d --wait
+  ```
+
+  This brings back the known vulnerabilities of that image, and it stays until you delete the line `DB_IMAGE`: do so as soon as a corrected image is built.
+  `docker compose images` shows what really runs. The setting is also in every copy of `.env`, so a restore on another server needs the same `docker pull`.
+  Requests that meet a connection from before the change can fail once with an error 500.
 
 - **The update had no new migration:** set `IMAGE_TAG` back to the old tag and run `docker compose up -d --wait`. Keep the images of the last version for this.
 - **The update had a migration:** the old version may not work with the new schema. Restore the backup from before the update into a new stack, as below, with the old `IMAGE_TAG`. Changes made after that backup are lost.

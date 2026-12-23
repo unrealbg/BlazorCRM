@@ -40,7 +40,9 @@ x-app-environment: &app-environment
 
 x-db: &db
   <<: *hardened
-  image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+  # Built on this machine like the others. It has a version of its own, so an update of the application does not replace it.
+  image: ${DB_IMAGE:-blazorcrm-postgres:17.12-1}
+  pull_policy: never
   user: "70:70"
   environment:
     POSTGRES_DB: crm
