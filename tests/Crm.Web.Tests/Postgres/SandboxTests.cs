@@ -726,6 +726,36 @@ namespace Crm.Web.Tests.Postgres
         }
 
         [Fact]
+        public async Task A_Refused_Deletion_Keeps_The_Record_And_Its_File()
+        {
+            await using var app = new PostgresApp(await data.Server.NewDatabaseAsync(), SandboxDemo.Settings(("MaxChanges", 10)));
+            var a = await EnterAsync(app);
+            await using var circuit = await a.OpenCircuitAsync();
+            var files = circuit.Services.GetRequiredService<IAttachmentService>();
+            var records = await app.WithDbAsync(async db => new (string Kind, RelatedToType Type, Guid Id)[]
+            {
+                ("companies", RelatedToType.Company, await db.Companies.IgnoreQueryFilters().Where(r => r.TenantId == a.TenantId).Select(r => r.Id).FirstAsync()),
+                ("contacts", RelatedToType.Contact, await db.Contacts.IgnoreQueryFilters().Where(r => r.TenantId == a.TenantId).Select(r => r.Id).FirstAsync()),
+                ("deals", RelatedToType.Deal, await db.Deals.IgnoreQueryFilters().Where(r => r.TenantId == a.TenantId).Select(r => r.Id).FirstAsync())
+            });
+            Task<int> SetChangesAsync(int used) => app.WithDbAsync(db => db.SandboxWorkspaces.ExecuteUpdateAsync(w => w.SetProperty(x => x.ChangeCount, used)));
+
+            foreach (var (kind, type, id) in records)
+            {
+                await SetChangesAsync(0);
+                var file = await files.UploadAsync(new MemoryStream(new byte[7]), "x.txt", "text/plain", type, id);
+                await SetChangesAsync(9); // one change is left; the record and its file need two
+                var before = await a.SnapshotAsync();
+
+                Assert.Equal(HttpStatusCode.Conflict, (await a.Client.DeleteAsync($"/api/{kind}/{id}")).StatusCode);
+
+                Assert.Equal(before, await a.SnapshotAsync());
+                await using var content = await files.OpenReadAsync(file.Id);
+                Assert.Equal(7, content.Length);
+            }
+        }
+
+        [Fact]
         public async Task Limits_Of_A_Workspace_Are_Exact_And_Explained()
         {
             await using var app = new PostgresApp(await data.Server.NewDatabaseAsync(), SandboxDemo.Settings(("MaxRecords", 150), ("MaxChanges", 60), ("MaxFiles", 3), ("MaxFileBytes", 2048), ("MaxTotalFileBytes", 5000)));

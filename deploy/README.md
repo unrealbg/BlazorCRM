@@ -104,7 +104,17 @@ docker compose run --rm private-app --migrate
 docker compose up -d --wait
 ```
 
-The base images are pinned by digest and get no fixes by themselves. Update the digests in `Dockerfile` and `compose.yaml` about once a month.
+The base images are pinned by digest and get no fixes by themselves. Update the digests in `Dockerfile` and `compose.yaml` about once a month,
+raise the minimum package versions beside them, build with `--pull --no-cache` (a cached layer brings no new fixes), and scan both images before `up`:
+
+```bash
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --severity HIGH,CRITICAL blazorcrm-app:$TAG
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --severity HIGH,CRITICAL blazorcrm-proxy:$TAG
+```
+
+Caddy is built here from its own release 2.11.9, because the official binary of that release contains Go modules with known vulnerabilities. `caddy/go.mod`
+and `caddy/go.sum` fix the modules. When a newer official image scans clean, use its digest, delete the stage `caddy-build` and the folder `caddy`, and
+put `setcap -r /usr/bin/caddy` back in place of the copied binary: the official file has a capability that these containers do not allow.
 
 ## Roll back
 

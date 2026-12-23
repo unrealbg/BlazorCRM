@@ -1,5 +1,6 @@
 namespace Crm.Infrastructure.Services
 {
+    using Crm.Application.Files;
     using Crm.Application.Services;
     using Crm.Contracts.Paging;
     using Crm.Domain.Entities;
@@ -10,8 +11,13 @@ namespace Crm.Infrastructure.Services
     public class EfDealService : IDealService
     {
         private readonly IDbContextFactory<CrmDbContext> _contexts;
+        private readonly IFileStorage _storage;
 
-        public EfDealService(IDbContextFactory<CrmDbContext> contexts) => _contexts = contexts;
+        public EfDealService(IDbContextFactory<CrmDbContext> contexts, IFileStorage storage)
+        {
+            _contexts = contexts;
+            _storage = storage;
+        }
 
         public async Task<PagedResult<Deal>> GetPageAsync(
             PagedRequest request,
@@ -141,7 +147,7 @@ namespace Crm.Infrastructure.Services
             }
 
             db.Deals.Remove(entity);
-            await db.SaveChangesAsync(ct);
+            await db.SaveDeletionAsync(_storage, RelatedToType.Deal, id, ct);
 
             return true;
         }

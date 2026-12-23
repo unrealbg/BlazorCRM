@@ -1,19 +1,23 @@
 namespace Crm.Infrastructure.Services
 {
     using System.Text;
+    using Crm.Application.Files;
     using Crm.Application.Services;
     using Crm.Contracts.Paging;
     using Crm.Domain.Entities;
+    using Crm.Domain.Enums;
     using Crm.Infrastructure.Persistence;
     using Microsoft.EntityFrameworkCore;
 
     public class EfCompanyService : ICompanyService
     {
         private readonly IDbContextFactory<CrmDbContext> _contexts;
+        private readonly IFileStorage _storage;
 
-        public EfCompanyService(IDbContextFactory<CrmDbContext> contexts)
+        public EfCompanyService(IDbContextFactory<CrmDbContext> contexts, IFileStorage storage)
         {
             _contexts = contexts;
+            _storage = storage;
         }
 
         public async Task<PagedResult<Crm.Application.Companies.Queries.CompanyListItem>> SearchAsync(
@@ -170,7 +174,7 @@ namespace Crm.Infrastructure.Services
             }
 
             db.Companies.Remove(entity);
-            await db.SaveChangesAsync(ct);
+            await db.SaveDeletionAsync(_storage, RelatedToType.Company, id, ct);
 
             return true;
         }

@@ -3,6 +3,7 @@
 !global.json
 !Directory.Build.props
 !src/
+!deploy/caddy/
 **/bin/
 **/obj/
 **/node_modules/

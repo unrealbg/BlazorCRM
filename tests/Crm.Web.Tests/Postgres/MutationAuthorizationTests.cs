@@ -295,6 +295,37 @@ namespace Crm.Web.Tests.Postgres
             Assert.Equal(before, await SnapshotAsync());
         }
 
+        [Theory]
+        [InlineData(RelatedToType.Company)]
+        [InlineData(RelatedToType.Contact)]
+        [InlineData(RelatedToType.Deal)]
+        public async Task Deleting_A_Record_Deletes_All_Its_Files_And_No_Others(RelatedToType type)
+        {
+            await using var circuit = await TestCircuit.OpenAsync(App, "alpha", await NewUserAsync("Admin"));
+            var files = circuit.Services.GetRequiredService<IAttachmentService>();
+            var (target, other) = (await NewTargetAsync(), await NewTargetAsync());
+            Guid Of(Target t) => type switch { RelatedToType.Company => t.Company.Id, RelatedToType.Contact => t.Contact.Id, _ => t.Deal.Id };
+            var kept = await files.UploadAsync(Csv("kept"), "kept.txt", "text/plain", type, Of(other));
+            var gone = new[] { await files.UploadAsync(Csv("1"), "1.txt", "text/plain", type, Of(target)), await files.UploadAsync(Csv("2"), "2.txt", "text/plain", type, Of(target)) };
+
+            await (type switch
+            {
+                RelatedToType.Company => circuit.RaiseAsync<CompanyDetails>("DeleteAsync", Id(Of(target))),
+                RelatedToType.Contact => circuit.RaiseAsync<ContactDetails>("DeleteAsync", Id(Of(target))),
+                _ => circuit.RaiseAsync<DealDetails>("DeleteAsync", Id(Of(target)))
+            });
+
+            Assert.Empty(await files.GetForAsync(type, Of(target)));
+            var storage = App.Services.GetRequiredService<IFileStorage>();
+            foreach (var file in gone)
+            {
+                await Assert.ThrowsAnyAsync<Exception>(() => storage.OpenReadAsync(file.BlobRef!, default));
+            }
+
+            await using var content = await files.OpenReadAsync(kept.Id);
+            Assert.Equal(4, content.Length);
+        }
+
         // ---- Helpers ----
 
         private async Task<string> NewUserAsync(string role)

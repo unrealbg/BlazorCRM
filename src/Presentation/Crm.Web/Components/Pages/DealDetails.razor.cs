@@ -122,12 +122,6 @@ namespace Crm.Web.Components.Pages
 
         private async Task DeleteAsync()
         {
-            // They cannot be reached without the record. Read again: another tab may have added some.
-            foreach (var file in (await Attachments.GetForAsync(RelatedToType.Deal, Id)).ToList())
-            {
-                await Attachments.DeleteAsync(file.Id);
-            }
-
             await Deals.DeleteAsync(Id);
             Nav.NavigateTo("/deals");
         }

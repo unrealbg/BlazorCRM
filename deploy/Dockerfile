@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Build from the root of the repository; deploy/README.md has the commands.
 # Images are pinned by digest: the same commit gives the same base. Update the digests to receive security fixes.
 
@@ -11,8 +11,10 @@ RUN --mount=type=cache,id=blazorcrm-nuget,target=/root/.nuget/packages \
     dotnet publish src/Presentation/Crm.Web/Crm.Web.csproj -c Release -o /app -p:RunTailwind=false -p:UseAppHost=false
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine@sha256:9dd98219c969bce690111b002347724bbcb903c4604ec3bd09b452ed640b816a AS app
-# The interface formats dates and amounts with en-US.
-RUN apk add --no-cache icu-libs tzdata \
+# The base image can be older than the fixes of its packages. A minimum version stops the build if a fix is not available.
+# icu-libs: the interface formats dates and amounts with en-US.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache icu-libs tzdata 'busybox>=1.37.0-r35' 'ssl_client>=1.37.0-r35' \
     && install -d -o "$APP_UID" -g "$APP_UID" -m 0700 /data/attachments
 ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false \
     ASPNETCORE_ENVIRONMENT=Production \
@@ -24,9 +26,21 @@ USER $APP_UID
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "Crm.Web.dll"]
 
-# Caddy as an ordinary user. The binary gives up its file capability, so the container can run without any.
+# The same Caddy version as the image below, built with fixed Go modules; README.md in this folder says when to stop.
+# deploy/caddy/go.sum fixes the content of every module.
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS caddy-build
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+WORKDIR /caddy
+COPY deploy/caddy/ .
+# The tags are those of the official build.
+RUN --mount=type=cache,id=blazorcrm-go-mod,target=/go/pkg/mod --mount=type=cache,id=blazorcrm-go-build,target=/root/.cache/go-build \
+    go mod verify && go build -trimpath -tags=nobadger,nomysql,nopgx -ldflags='-s -w' -o /out/caddy .
+
+# Caddy as an ordinary user. The binary has no file capability, so the container can run without any.
 FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS proxy
-RUN setcap -r /usr/bin/caddy \
+COPY --from=caddy-build /out/caddy /usr/bin/caddy
+RUN apk upgrade --no-cache \
+    && apk add --no-cache 'busybox>=1.37.0-r35' 'ssl_client>=1.37.0-r35' 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' \
     && addgroup -g 10001 -S caddy && adduser -u 10001 -S -D -H -G caddy caddy \
     && chown -R caddy:caddy /data && chmod -R go-rwx /data
 USER 10001:10001

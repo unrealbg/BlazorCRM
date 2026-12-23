@@ -91,6 +91,14 @@ namespace Crm.Web.Tests.Postgres
             }
         }
 
+        /// <summary>The server accepts 100 connections, and a stopped application would keep its idle ones for minutes.</summary>
+        public override async ValueTask DisposeAsync()
+        {
+            await base.DisposeAsync();
+            await using var connection = new NpgsqlConnection(_settings["ConnectionStrings:DefaultConnection"]);
+            NpgsqlConnection.ClearPool(connection);
+        }
+
         public static Uri Url(string tenant) => new($"https://{tenant}.{BaseDomain}");
 
         public HttpClient Anonymous(string tenant)

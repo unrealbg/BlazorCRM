@@ -1,21 +1,25 @@
 namespace Crm.Infrastructure.Services
 {
     using System.Text;
+    using Crm.Application.Files;
     using Crm.Application.Security;
     using Crm.Application.Services;
     using Crm.Contracts.Paging;
     using Crm.Domain.Entities;
+    using Crm.Domain.Enums;
     using Crm.Infrastructure.Persistence;
     using Microsoft.EntityFrameworkCore;
 
     public class EfContactService : IContactService
     {
         private readonly IDbContextFactory<CrmDbContext> _contexts;
+        private readonly IFileStorage _storage;
         private readonly IMutationAuthorizer _authorizer;
 
-        public EfContactService(IDbContextFactory<CrmDbContext> contexts, IMutationAuthorizer authorizer)
+        public EfContactService(IDbContextFactory<CrmDbContext> contexts, IFileStorage storage, IMutationAuthorizer authorizer)
         {
             _contexts = contexts;
+            _storage = storage;
             _authorizer = authorizer;
         }
 
@@ -152,7 +156,7 @@ namespace Crm.Infrastructure.Services
             }
 
             db.Contacts.Remove(entity);
-            await db.SaveChangesAsync(ct);
+            await db.SaveDeletionAsync(_storage, RelatedToType.Contact, id, ct);
 
             return true;
         }
