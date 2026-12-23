@@ -73,8 +73,7 @@ namespace Crm.Web.Tests.Postgres
                 ["ReverseProxy:KnownProxies:0"] = "10.0.0.2",
                 ["RateLimiting:AuthPermitLimit"] = "10000",
                 ["RateLimiting:ApiPermitLimit"] = "10000",
-                ["RateLimiting:DemoPermitLimit"] = "10000",
-                ["Serilog:WriteTo:1:Name"] = "Console"
+                ["RateLimiting:DemoPermitLimit"] = "10000"
             };
 
             foreach (var (key, value) in overrides ?? [])

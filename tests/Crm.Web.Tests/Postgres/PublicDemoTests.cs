@@ -2,6 +2,7 @@ namespace Crm.Web.Tests.Postgres
 {
     using System.Net;
     using System.Net.Http.Json;
+    using System.Net.WebSockets;
     using System.Text.Json;
     using System.Text.RegularExpressions;
     using Crm.Application.Common.Multitenancy;
@@ -84,6 +85,17 @@ namespace Crm.Web.Tests.Postgres
         }
 
         [Theory]
+        [InlineData(Demo)]
+        [InlineData("alpha")]
+        public async Task Browsers_Find_An_Icon_Where_They_Look_By_Themselves(string tenant)
+        {
+            // Responses without a page, such as JSON opened in a tab, cannot name the icon.
+            var icon = await App.Anonymous(tenant).GetByteArrayAsync("/favicon.ico");
+
+            Assert.Equal([0, 0, 1, 0], icon[..4]);
+        }
+
+        [Theory]
         [InlineData("visitor@demo.example")]
         [InlineData("nora@demo.example")]
         [InlineData(Alice)]
@@ -149,6 +161,44 @@ namespace Crm.Web.Tests.Postgres
 
             Assert.Equal(HttpStatusCode.TooManyRequests, (await visitor.GetAsync("/welcome")).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await app.Anonymous("alpha").GetAsync("/login")).StatusCode);
+        }
+
+        [Fact]
+        public async Task Open_Pages_Of_The_Demo_Are_Limited_Per_Address_And_In_Total()
+        {
+            await using var app = new PostgresApp(await data.Server.NewDatabaseAsync(), new()
+            {
+                ["Demo:Enabled"] = "true",
+                ["RateLimiting:DemoOpenPagesPerAddress"] = "2",
+                ["RateLimiting:DemoOpenPages"] = "3"
+            });
+            using var first = await OpenPageAsync(app, Demo, "198.51.100.1");
+            using var second = await OpenPageAsync(app, Demo, "198.51.100.1");
+
+            await AssertRefusedAsync(app, "198.51.100.1");
+            using var third = await OpenPageAsync(app, Demo, "198.51.100.2");
+            await AssertRefusedAsync(app, "198.51.100.2");
+
+            // Neither other requests nor the private host wait for a free place.
+            Assert.Equal(HttpStatusCode.OK, (await app.SendFromAsync("198.51.100.1", $"https://{Demo}.{PostgresApp.BaseDomain}/welcome")).StatusCode);
+            using var elsewhere = await OpenPageAsync(app, "alpha", "198.51.100.1");
+
+            // Closing a page frees its place.
+            first.Abort();
+            using var next = await RetryAsync(() => OpenPageAsync(app, Demo, "198.51.100.2"));
+            Assert.Equal(WebSocketState.Open, next.State);
+        }
+
+        [Theory]
+        [InlineData(Demo, "/_blazor", HttpStatusCode.BadRequest)]
+        [InlineData(Demo, "/_BLAZOR/", HttpStatusCode.BadRequest)]
+        [InlineData("alpha", "/_blazor", HttpStatusCode.OK)]
+        public async Task Long_Polling_Does_Not_Get_Around_The_Limit_Of_Open_Pages(string tenant, string path, HttpStatusCode expected)
+        {
+            var client = App.Anonymous(tenant);
+            using var connection = JsonDocument.Parse(await (await client.PostAsync("/_blazor/negotiate?negotiateVersion=1", null)).Content.ReadAsStringAsync());
+
+            Assert.Equal(expected, (await client.GetAsync($"{path}?id={connection.RootElement.GetProperty("connectionToken").GetString()}")).StatusCode);
         }
 
         [Fact]
@@ -348,6 +398,31 @@ namespace Crm.Web.Tests.Postgres
         }
 
         // ---- Helpers ----
+
+        private static async Task<WebSocket> OpenPageAsync(PostgresApp app, string tenant, string address)
+        {
+            var client = app.Server.CreateWebSocketClient();
+            client.ConfigureRequest = request => request.HttpContext.Connection.RemoteIpAddress = IPAddress.Parse(address);
+            return await client.ConnectAsync(new Uri($"wss://{tenant}.{PostgresApp.BaseDomain}/_blazor"), CancellationToken.None);
+        }
+
+        private static async Task AssertRefusedAsync(PostgresApp app, string address)
+            => Assert.Contains("429", (await Assert.ThrowsAsync<InvalidOperationException>(() => OpenPageAsync(app, Demo, address))).Message);
+
+        private static async Task<WebSocket> RetryAsync(Func<Task<WebSocket>> open)
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    return await open();
+                }
+                catch (InvalidOperationException) when (attempt < 50)
+                {
+                    await Task.Delay(100);
+                }
+            }
+        }
 
         private static async Task<List<string>> NamesAsync(HttpClient client)
         {

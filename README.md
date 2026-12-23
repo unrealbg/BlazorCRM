@@ -13,6 +13,7 @@ The solution demonstrates real-world practices: CQRS via MediatR, multi-tenancy,
 - src/Presentation/Crm.UI — shared Blazor UI components
 - src/Background/Crm.Worker — .NET Worker (BackgroundService)
 - tests/\* — test projects
+- deploy — Docker Compose and Caddy package: public demo and private CRM as separate instances
 
 ## Features
 
@@ -89,6 +90,7 @@ With `Demo:Enabled=true` the host `<Demo:TenantSlug>.<Tenancy:BaseDomain>` shows
 | `Database:AutoMigrate` | Applies migrations on startup. Always on in Development. |
 | `Attachments:UploadsRootPath` | Private upload folder, `App_Data/attachments` by default. A folder inside `wwwroot` is refused. |
 | `Attachments:MaxUploadBytes`, `Attachments:AllowedContentTypes` | Upload limits. |
+| `RateLimiting:DemoOpenPagesPerAddress`, `RateLimiting:DemoOpenPages` | Open pages of the public demo for one address (20) and in total (100). |
 | `RateLimiting:ApiPermitLimit`, `RateLimiting:AuthPermitLimit`, `RateLimiting:DemoPermitLimit` | API requests per minute per user (60), sign-in attempts per minute per address (10), and all requests to the public demo per minute per address (300). |
 | `ReverseProxy:KnownProxies`, `ReverseProxy:KnownNetworks`, `ReverseProxy:DirectTls` | Trusted proxy, see [ops.md](ops.md). |
 | `Cors:AllowedOrigins` | Origins for the "maui" CORS policy. |
@@ -99,7 +101,7 @@ setting names, never their values.
 
 ## Ops
 
-See [ops.md](ops.md) for migration workflow and production guidance.
+See [deploy/README.md](deploy/README.md) for the Docker Compose and Caddy package, and [ops.md](ops.md) for migration workflow and production settings.
 
 ### Quartz schema (PostgreSQL)
 

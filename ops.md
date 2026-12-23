@@ -1,5 +1,7 @@
 # Ops notes
 
+[deploy/README.md](deploy/README.md) has a ready package: Docker Compose and Caddy with the public demo and the private CRM as separate instances, backup, restore and rollback. This page explains the settings behind it.
+
 ## Database migrations
 
 ### Recommended production workflow
@@ -73,7 +75,8 @@ Tenancy__DefaultTenantSlug="main"   # the private tenant of the administrator
 - The two slugs must differ. `demo` is also the default of `Tenancy:DefaultTenantSlug`: on an existing database that uses it, choose another slug for the public demo instead of renaming the tenant.
 - Leave `Seed:DemoData` off. It fills the private tenant with sample records, and the public demo does not need it.
 - The demo sends nothing: there is no e-mail or other outside service behind it.
-- One address can start 10 visits (`RateLimiting:AuthPermitLimit`) and make 300 requests (`RateLimiting:DemoPermitLimit`) per minute. The total number of visitors is not limited, and every open page keeps memory and a connection on the server that also serves the private tenant. If that matters, run the demo as an instance of its own with its own database.
+- One address can start 10 visits (`RateLimiting:AuthPermitLimit`) and make 300 requests (`RateLimiting:DemoPermitLimit`) per minute, and keep 20 pages open (`RateLimiting:DemoOpenPagesPerAddress`). All visitors together can keep 100 pages open (`RateLimiting:DemoOpenPages`). Further pages show their content, but are not interactive.
+- A demo in the same process still shares memory and CPU with the private tenant. `deploy/` therefore runs it as an instance of its own with its own database.
 
 ### Caddy
 
@@ -88,10 +91,11 @@ Caddy terminates TLS and passes on the original host, which selects the tenant:
 }
 ```
 
-- A wildcard certificate needs a DNS challenge and a Caddy build with the DNS provider module. With a fixed set of tenants, list their host names instead; no module is needed then.
+- This example is for many tenants. A wildcard certificate needs a DNS challenge and a Caddy build with the DNS provider module. With a fixed set of tenants, list their host names instead; no module is needed then.
 - `ReverseProxy:KnownNetworks` (or `KnownProxies`) must cover only the network Caddy connects from. `X-Forwarded-For` and `X-Forwarded-Proto` are ignored from any other address. If the setting is wrong, every page redirects to itself and all clients share one sign-in limit.
 - Do not publish the application port. Only Caddy should reach it.
-- `/health/live` and `/health/ready` work over plain HTTP and need no tenant, but the `Host` header must match `AllowedHosts`: `curl -H "Host: health.crm.example.org" http://localhost:8080/health/ready`.
+- `/health/live` and `/health/ready` have no request limit, and the second one asks the database. Do not let the proxy pass them on from outside.
+- They work over plain HTTP and need no tenant, but the `Host` header must match `AllowedHosts`: `curl -H "Host: health.crm.example.org" http://localhost:8080/health/ready`.
 
 ### Data on disk and in memory
 

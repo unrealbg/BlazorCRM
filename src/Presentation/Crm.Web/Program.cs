@@ -337,10 +337,26 @@ builder.Services.AddRateLimiter(o =>
     // Sign-in and token refresh are limited by client address: account lockout alone does not stop password spraying.
     o.AddPolicy("auth", ctx => PerMinute(ctx, ClientAddress(ctx), "RateLimiting:AuthPermitLimit", 10));
 
-    // Anyone may open the public demo, and it shares this process with the private tenants.
-    o.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx => ctx.IsPublicDemo()
-        ? PerMinute(ctx, ClientAddress(ctx), "RateLimiting:DemoPermitLimit", 300)
-        : RateLimitPartition.GetNoLimiter(string.Empty));
+    // Anyone may open the public demo. An open page holds a connection and memory until it is closed, so their number
+    // is limited as well: for one address first, so that a refused page does not use up the places of all others.
+    o.GlobalLimiter = PartitionedRateLimiter.CreateChained(
+        PartitionedRateLimiter.Create<HttpContext, string>(ctx => ctx.IsPublicDemo()
+            ? PerMinute(ctx, ClientAddress(ctx), "RateLimiting:DemoPermitLimit", 300)
+            : RateLimitPartition.GetNoLimiter(string.Empty)),
+        OpenDemoPages(ClientAddress, "RateLimiting:DemoOpenPagesPerAddress", 20),
+        OpenDemoPages(_ => "all", "RateLimiting:DemoOpenPages", 100));
+
+    static PartitionedRateLimiter<HttpContext> OpenDemoPages(Func<HttpContext, string> key, string limitSetting, int defaultLimit)
+        => PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
+        {
+            if (!ctx.IsPublicDemo() || !(ctx.Request.Path.StartsWithSegments("/_blazor") || ctx.Request.Path.StartsWithSegments("/hubs")))
+            {
+                return RateLimitPartition.GetNoLimiter(string.Empty);
+            }
+
+            var limit = ctx.RequestServices.GetRequiredService<IConfiguration>().GetValue<int?>(limitSetting) ?? defaultLimit;
+            return RateLimitPartition.GetConcurrencyLimiter(key(ctx), _ => new ConcurrencyLimiterOptions { PermitLimit = limit });
+        });
 
     static string ClientAddress(HttpContext ctx)
     {
@@ -705,6 +721,14 @@ app.UseCors();
 
 app.UseAuthentication();
 app.UseMiddleware<TenantClaimGuardMiddleware>();
+
+// The limit of open demo pages counts running requests. A page on long polling has none between two polls, so the
+// demo accepts WebSockets only.
+app.UseWhen(ctx => ctx.IsPublicDemo() && IsPageConnection(ctx.Request.Path) && !ctx.Request.Headers.Upgrade.ToString().Equals("websocket", StringComparison.OrdinalIgnoreCase), branch => branch.Run(ctx =>
+{
+    ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+    return Task.CompletedTask;
+}));
 app.UseRateLimiter();
 app.UseAuthorization();
 
@@ -1163,6 +1187,9 @@ void ConfigureCookie(CookieBuilder cookie, string name)
         cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
     }
 }
+
+static bool IsPageConnection(PathString path)
+    => (path.StartsWithSegments("/_blazor", out var rest) || path.StartsWithSegments("/hubs/notifications", out rest)) && rest.Value is null or "" or "/";
 
 static bool IsHealthProbe(HttpContext ctx)
     => ctx.Request.Path.StartsWithSegments("/health") || ctx.Request.Path.StartsWithSegments("/api/health");

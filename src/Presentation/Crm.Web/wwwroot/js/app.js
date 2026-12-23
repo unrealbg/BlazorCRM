@@ -193,6 +193,13 @@
 
   Object.assign(window, { setTheme, getThemePreference, openModal, closeModal, showToast, reloadWithToast });
 
+  // The public demo limits its open pages. A page that gets no connection still shows its content, but its buttons do nothing.
+  new PerformanceObserver((list) => {
+    if (list.getEntries().some((e) => e.responseStatus === 429 && e.name.includes("/_blazor/"))) {
+      showToast("The demo is busy, so this page is not interactive. Please try again in a few minutes.", "error");
+    }
+  }).observe({ type: "resource", buffered: true });
+
   // Focus goes back to the control that opened a dialog.
   document.addEventListener("DOMContentLoaded", () => {
     const pending = sessionStorage.getItem("toast");

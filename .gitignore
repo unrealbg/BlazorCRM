@@ -364,3 +364,9 @@ FodyWeavers.xsd
 # Private uploads
 App_Data/
 **/wwwroot/uploads/
+
+# Deployment: settings, secrets and backups of a real installation
+deploy/*.env
+deploy/.env
+deploy/secrets*/
+deploy/backups/
