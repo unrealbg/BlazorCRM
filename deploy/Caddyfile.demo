@@ -1,0 +1,48 @@
+# Used with compose.demo.yaml, behind the proxy of the server. The rules of Caddyfile.host-proxy for one host only.
+{
+	admin off
+	persist_config off
+	auto_https off
+	servers {
+		protocols h1
+		# The address of the visitor comes from the proxy of the server, and from nobody else.
+		trusted_proxies static {$HOST_PROXY_ADDRESS}/32
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+		timeouts {
+			read_header 10s
+			idle 30s
+		}
+	}
+}
+
+http://{$DEMO_HOST} {
+	header {
+		-Server
+		-Via
+	}
+
+	# Without HTTPS on the way in, cookies would travel unprotected. Also stops callers that skip the proxy.
+	@plain not header X-Forwarded-Proto https
+	respond @plain "HTTPS is required." 400
+
+	# Nobody signs in to the demo with a password. The readiness check asks the database and has no request limit.
+	@closed path /auth/login /auth/login/* /api/auth/* /health /health/* /api/health /api/health/*
+	respond @closed 404
+
+	# Uploads travel over the page's WebSocket, not in a request body.
+	request_body {
+		max_size 1MB
+	}
+
+	# The application trusts one hop, so it gets exactly one address.
+	reverse_proxy demo-app:8080 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+
+# Every other host name.
+http:// {
+	header -Server
+	respond 404
+}

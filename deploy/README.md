@@ -85,6 +85,32 @@ demo.<your domain>, team.<your domain> {
 
 This was rehearsed with a second Caddy on Docker Desktop, not on a real server.
 
+## Demo only
+
+For a server that shows the public demo and nothing else, behind the Caddy it already has. `compose.demo.yaml` is complete by itself: it
+has no private service, database, volume, network, host name or secret. Do not combine it with the other Compose files.
+
+```bash
+cp .env.demo.example .env      # fill in IMAGE_TAG and BASE_DOMAIN; crm + example.org gives https://crm.example.org
+./init.sh demo                 # creates the secrets of the demo only
+docker compose run --rm demo-app --migrate
+docker compose up -d --wait
+rm secrets/demo-bootstrap.env && docker compose up -d --wait
+```
+
+The site in the Caddyfile of the server needs nothing but `reverse_proxy 127.0.0.1:18083`; what [Behind another proxy](#behind-another-proxy) says about
+addresses and CDNs holds here too. Differences from the two instances above:
+
+- `/auth/login` and `/api/auth/*` answer 404, as do unknown host names: nobody signs in to the demo with a password.
+- The proxy container sends with a TTL of 1: its packets reach the server and this project and are not forwarded any further. So it has no way to the
+  Internet, and an ordinary container of another project cannot connect to it and pretend to be the proxy of the server. This is a default, not a barrier
+  against a proxy that was taken over: such a process could set another TTL. Local users and containers in the network of the host can use the port and
+  invent the address of a visitor. The application and the database are in internal networks and have no way out at all.
+- Limits together: 1.75 processors and 1 GB. Under load the containers yield to others, and they are the first to end when the memory of the server runs out.
+- There is nothing to back up. `docker compose down` stops it, `docker compose down -v` also deletes its data.
+
+`compose.yaml` always brings a demo of its own. To add the private instance later, replace this project with that one instead of running both.
+
 ## Check
 
 ```bash
