@@ -106,12 +106,10 @@ namespace Crm.Web.Tests.Postgres
 
         // ---- Credentials of another tenant ----
 
-        [Theory]
-        [InlineData(Alice)]
-        [InlineData(Carol)] // a member of both tenants still needs a token for each
-        public async Task Token_Is_Rejected_By_Another_Tenant(string email)
+        [Fact]
+        public async Task Token_Is_Rejected_By_Another_Tenant()
         {
-            var client = await App.WithTokenAsync("beta", email, issuedBy: "alpha");
+            var client = await App.WithTokenAsync("beta", Alice, issuedBy: "alpha");
 
             var companies = await client.GetAsync(CompaniesUrl);
             var search = await client.GetAsync("/api/search?q=beta");
@@ -120,21 +118,13 @@ namespace Crm.Web.Tests.Postgres
             Assert.Equal(HttpStatusCode.Unauthorized, search.StatusCode);
         }
 
-        [Theory]
-        [InlineData(Alice)]
-        [InlineData(Carol)]
-        public async Task Session_Cookie_Is_Rejected_By_Another_Tenant(string email)
+        [Fact]
+        public async Task Session_Cookie_Is_Rejected_By_Another_Tenant()
         {
-            var (_, _, cookies) = await App.SignInAsync("alpha", email);
+            var (_, _, cookies) = await App.SignInAsync("alpha", Alice);
             Assert.NotEmpty(cookies);
 
-            async Task<HttpResponseMessage> Get(string tenant, string path)
-            {
-                var client = App.Server.CreateClient();
-                var request = new HttpRequestMessage(HttpMethod.Get, new Uri(PostgresApp.Url(tenant), path));
-                request.Headers.Add("Cookie", cookies);
-                return await client.SendAsync(request);
-            }
+            Task<HttpResponseMessage> Get(string tenant, string path) => App.GetWithCookiesAsync(tenant, path, cookies);
 
             Assert.Equal(HttpStatusCode.OK, (await Get("alpha", "/companies")).StatusCode);
 
@@ -142,6 +132,27 @@ namespace Crm.Web.Tests.Postgres
             Assert.Equal(HttpStatusCode.Redirect, page.StatusCode);
             Assert.DoesNotContain("Beta Company", await page.Content.ReadAsStringAsync());
             Assert.DoesNotContain("Beta Company", await (await Get("beta", CompaniesUrl)).Content.ReadAsStringAsync());
+        }
+
+        [Fact]
+        public async Task Account_With_Two_Tenants_Is_Refused_Everywhere()
+        {
+            var email = $"dan-{Guid.NewGuid():N}@alpha.test";
+            await App.AddUserAsync(email, "Admin", data.Alpha.Tenant);
+            var client = await App.WithTokenAsync("alpha", email);
+            var (_, _, cookies) = await App.SignInAsync("alpha", email);
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(CompaniesUrl)).StatusCode);
+
+            // Roles are not stored per tenant: a second membership would make this alpha admin an admin of beta.
+            await App.WithUsersAsync(email, (users, user) => users.AddClaimAsync(user, new System.Security.Claims.Claim("tenant", data.Beta.Tenant.Id.ToString())));
+
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(CompaniesUrl)).StatusCode);
+            Assert.Equal(HttpStatusCode.Redirect, (await App.GetWithCookiesAsync("alpha", "/companies", cookies)).StatusCode);
+            foreach (var tenant in new[] { "alpha", "beta" })
+            {
+                var login = await App.Anonymous(tenant).PostAsJsonAsync("/api/auth/login", new LoginRequest(email, PostgresApp.AdminPassword));
+                Assert.Equal(HttpStatusCode.Forbidden, login.StatusCode);
+            }
         }
 
         // ---- Writes ----
@@ -257,40 +268,25 @@ namespace Crm.Web.Tests.Postgres
         // ---- Caches ----
 
         [Fact]
-        public async Task Output_Cache_Never_Serves_Another_Caller()
+        public async Task Repeated_Url_Never_Serves_Another_Caller()
         {
             var url = $"/api/companies?search=&page=1&pageSize={Random.Shared.Next(20, 90)}";
             var alice = await App.WithTokenAsync("alpha", Alice);
-            var amy = await App.WithTokenAsync("alpha", Amy);
             var bob = await App.WithTokenAsync("beta", Bob);
 
-            var first = await alice.GetAsync(url);
+            Assert.Contains("Alpha Company", await alice.GetStringAsync(url));
             var repeated = await alice.GetAsync(url);
-            Assert.Equal(HttpStatusCode.OK, first.StatusCode);
-            Assert.True(repeated.Headers.Contains("Age"), "The response was not cached, so this test would prove nothing.");
-
             var anonymous = await App.Anonymous("alpha").GetAsync(url);
             var foreignToken = await (await App.WithTokenAsync("alpha", Bob, issuedBy: "beta")).GetAsync(url);
-            var colleague = await amy.GetAsync(url);
-            var otherTenant = await bob.GetAsync(url);
+            var otherTenant = await bob.GetStringAsync(url);
 
+            Assert.False(repeated.Headers.Contains("Age"), "Protected responses must not be cached.");
+            Assert.True(repeated.Headers.CacheControl?.NoStore);
             Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
             Assert.DoesNotContain("Alpha Company", await anonymous.Content.ReadAsStringAsync());
             Assert.Equal(HttpStatusCode.Unauthorized, foreignToken.StatusCode);
-            Assert.False(colleague.Headers.Contains("Age"));
-            Assert.Contains("Beta Company", await otherTenant.Content.ReadAsStringAsync());
-            Assert.DoesNotContain("Alpha Company", await otherTenant.Content.ReadAsStringAsync());
-        }
-
-        [Fact]
-        public async Task Output_Cache_Distinguishes_Sort_Order()
-        {
-            var alice = await App.WithTokenAsync("alpha", Alice);
-
-            await alice.GetAsync("/api/companies?page=1&pageSize=19&sortBy=Name&sortDir=asc");
-            var descending = await alice.GetAsync("/api/companies?page=1&pageSize=19&sortBy=Name&sortDir=desc");
-
-            Assert.False(descending.Headers.Contains("Age"));
+            Assert.Contains("Beta Company", otherTenant);
+            Assert.DoesNotContain("Alpha Company", otherTenant);
         }
 
         [Fact]
@@ -455,7 +451,7 @@ namespace Crm.Web.Tests.Postgres
         public async Task Refresh_Token_Presented_To_Another_Tenant_Changes_Nothing()
         {
             var alpha = App.Anonymous("alpha");
-            var first = await App.GetTokenAsync("alpha", Carol);
+            var first = await App.GetTokenAsync("alpha", Alice);
             var second = (await (await alpha.PostAsJsonAsync("/api/auth/refresh", new RefreshRequest(first.RefreshToken))).Content.ReadFromJsonAsync<LoginResponse>())!;
 
             var foreign = await App.Anonymous("beta").PostAsJsonAsync("/api/auth/refresh", new RefreshRequest(first.RefreshToken));

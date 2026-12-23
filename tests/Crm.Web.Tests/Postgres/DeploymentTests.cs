@@ -105,6 +105,15 @@ namespace Crm.Web.Tests.Postgres
             Assert.Contains("Too many requests", await form.Content.ReadAsStringAsync());
             Assert.Equal(HttpStatusCode.Unauthorized, (await Try("198.51.100.2")).StatusCode);
 
+            // An IPv6 client usually owns a whole /64, so another address in it is the same client.
+            for (var i = 0; i < 3; i++)
+            {
+                Assert.Equal(HttpStatusCode.Unauthorized, (await Try($"2001:db8:1:2::{i + 1}")).StatusCode);
+            }
+
+            Assert.Equal(HttpStatusCode.TooManyRequests, (await Try("2001:db8:1:2:ffff::9")).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Try("2001:db8:1:3::1")).StatusCode);
+
             // Without the trusted proxy a forged address does not give a fresh allowance.
             for (var i = 0; i < 3; i++)
             {
@@ -118,7 +127,7 @@ namespace Crm.Web.Tests.Postgres
         [Fact]
         public async Task Session_Ends_When_Membership_Or_Password_Changes()
         {
-            await using var app = new PostgresApp(await data.Server.NewDatabaseAsync(), new() { ["Session:RevalidationSeconds"] = "0" });
+            await using var app = new PostgresApp(await data.Server.NewDatabaseAsync(), new() { ["Session:RevalidationSeconds"] = "5" });
             var tenant = await app.WithDbAsync(db => db.Tenants.SingleAsync());
             await app.AddUserAsync("one@alpha.test", "User", tenant);
             await app.AddUserAsync("two@alpha.test", "User", tenant);
@@ -154,7 +163,7 @@ namespace Crm.Web.Tests.Postgres
         [Fact]
         public async Task Hub_Connection_Ends_And_Cannot_Return_After_Membership_Is_Lost()
         {
-            await using var app = new PostgresApp(await data.Server.NewDatabaseAsync(), new() { ["Session:RevalidationSeconds"] = "0" });
+            await using var app = new PostgresApp(await data.Server.NewDatabaseAsync(), new() { ["Session:RevalidationSeconds"] = "5" });
             var tenant = await app.WithDbAsync(db => db.Tenants.SingleAsync());
             await app.AddUserAsync("one@alpha.test", "User", tenant);
             var (_, _, cookies) = await app.SignInAsync("alpha", "one@alpha.test");
@@ -218,24 +227,37 @@ namespace Crm.Web.Tests.Postgres
             Assert.Contains("publicly known", Assert.Throws<InvalidOperationException>(() => restarted.Services).Message);
         }
 
+        [Fact]
+        public async Task Application_Refuses_To_Give_The_Admin_Of_Another_Tenant_A_Second_One()
+        {
+            var database = await data.Server.NewDatabaseAsync();
+            await using var app = new PostgresApp(database);
+            await app.AddUserAsync("reader@alpha.test", "User", await app.WithDbAsync(db => db.Tenants.SingleAsync()));
+
+            await using var restarted = new PostgresApp(database, new() { ["Tenancy:DefaultTenantSlug"] = "gamma", ["Seed:AdminEmail"] = "reader@alpha.test" });
+            Assert.Contains("another tenant", Assert.Throws<InvalidOperationException>(() => restarted.Services).Message);
+            await app.WithUsersAsync("reader@alpha.test", async (users, user) =>
+            {
+                Assert.Equal("User", Assert.Single(await users.GetRolesAsync(user)));
+                Assert.Single(await users.GetClaimsAsync(user), c => c.Type == "tenant");
+            });
+        }
+
         // ---- Scopes without a request: circuits and direct data access ----
 
         [Fact]
         public async Task Circuit_Has_The_Tenant_Of_Its_User_And_Loses_It_On_Sign_Out()
         {
-            await using var scope = data.App.Services.CreateAsyncScope();
-            var services = scope.ServiceProvider;
-            var state = new FakeAuthenticationState(SignedIn(data.Beta));
-            using var handler = new TenantCircuitHandler(state, services.GetRequiredService<ITenantContextAccessor>(), services.GetRequiredService<CurrentPrincipal>());
+            await using var circuit = await TestCircuit.OpenAsync(data.App, "beta", Bob);
+            var services = circuit.Services;
             var db = services.GetRequiredService<CrmDbContext>();
             var mediator = services.GetRequiredService<IMediator>();
 
-            await handler.OnCircuitOpenedAsync(null!, default);
             Assert.All(await db.Companies.Select(c => c.TenantId).ToListAsync(), id => Assert.Equal(data.Beta.Tenant.Id, id));
             var created = await mediator.Send(new CreateCompany("Circuit", null, null));
             Assert.Equal(data.Beta.Tenant.Id, (await db.Companies.SingleAsync(c => c.Id == created)).TenantId);
 
-            state.Set(new ClaimsPrincipal(new ClaimsIdentity()));
+            circuit.SetUser(new ClaimsPrincipal(new ClaimsIdentity()));
             await Assert.ThrowsAsync<InvalidOperationException>(() => db.Companies.ToListAsync());
             await Assert.ThrowsAsync<PermissionDeniedException>(() => mediator.Send(new CreateCompany("Too late", null, null)));
         }
@@ -243,10 +265,9 @@ namespace Crm.Web.Tests.Postgres
         [Fact]
         public async Task Rejected_Write_Does_Not_Block_Later_Writes_In_The_Same_Circuit()
         {
-            await using var scope = data.App.Services.CreateAsyncScope();
+            await using var circuit = await TestCircuit.OpenAsync(data.App, "alpha", Alice);
             var tenant = data.Alpha.Tenant;
-            scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>().Current = new TenantContext(tenant.Id, tenant.Slug, tenant.Name);
-            var activities = scope.ServiceProvider.GetRequiredService<IActivityService>();
+            var activities = circuit.Services.GetRequiredService<IActivityService>();
             Activity About(Company company) => new() { Type = ActivityType.Note, RelatedTo = RelatedToType.Company, RelatedId = company.Id };
 
             await Assert.ThrowsAsync<TenantIsolationException>(() => activities.UpsertAsync(About(data.Beta.Company)));
@@ -260,10 +281,8 @@ namespace Crm.Web.Tests.Postgres
         {
             async Task<string> TryAsync(Func<CrmDbContext, Task> change)
             {
-                await using var scope = data.App.Services.CreateAsyncScope();
-                var tenant = data.Alpha.Tenant;
-                scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>().Current = new TenantContext(tenant.Id, tenant.Slug, tenant.Name);
-                var db = scope.ServiceProvider.GetRequiredService<CrmDbContext>();
+                await using var circuit = await TestCircuit.OpenAsync(data.App, "alpha", Alice);
+                var db = circuit.Services.GetRequiredService<CrmDbContext>();
                 await change(db);
                 return (await Assert.ThrowsAsync<TenantIsolationException>(() => db.SaveChangesAsync())).Message;
             }
@@ -293,26 +312,6 @@ namespace Crm.Web.Tests.Postgres
                 .Select(t => t.Name);
 
             Assert.Empty(unprotected);
-        }
-
-        private static ClaimsPrincipal SignedIn(TenantData tenant) => new(new ClaimsIdentity(
-        [
-            new Claim(ClaimTypes.NameIdentifier, tenant.AdminId.ToString()),
-            new Claim(ClaimTypes.Role, "Admin"),
-            new Claim(TenantClaims.TenantId, tenant.Tenant.Id.ToString())
-        ], "Test"));
-
-        private sealed class FakeAuthenticationState(ClaimsPrincipal user) : AuthenticationStateProvider
-        {
-            private ClaimsPrincipal _user = user;
-
-            public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(_user));
-
-            public void Set(ClaimsPrincipal user)
-            {
-                _user = user;
-                NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
-            }
         }
     }
 }

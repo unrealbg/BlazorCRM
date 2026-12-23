@@ -58,7 +58,7 @@ namespace Crm.Web.Tests.Multitenancy
         private static async Task SeedAsync(IServiceProvider services, Guid tenant1Id, Guid tenant2Id)
         {
             using var scope = services.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<CrmDbContext>();
+            await using var db = scope.ServiceProvider.SystemDb();
             await db.Database.EnsureCreatedAsync();
 
             if (!await db.Tenants.AnyAsync(t => t.Id == tenant1Id))

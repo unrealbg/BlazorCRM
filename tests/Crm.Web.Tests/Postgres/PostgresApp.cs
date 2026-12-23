@@ -128,10 +128,36 @@ namespace Crm.Web.Tests.Postgres
             return (client, response, string.Join("; ", response.Headers.GetValues("Set-Cookie").Select(c => c.Split(';')[0])));
         }
 
+        /// <summary>Signs out through the form, as the browser that owns <paramref name="client"/>.</summary>
+        public static async Task SignOutAsync(HttpClient client)
+        {
+            var html = await client.GetStringAsync("/logout");
+            var antiforgery = Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value;
+            var response = await client.PostAsync("/auth/logout", new FormUrlEncodedContent(new Dictionary<string, string> { ["__RequestVerificationToken"] = antiforgery }));
+            Assert.Equal("/login", response.Headers.Location?.OriginalString);
+        }
+
+        /// <summary>Sends a request with exactly these cookies, like another tab or a copy of the cookie.</summary>
+        public async Task<HttpResponseMessage> GetWithCookiesAsync(string tenant, string path, string cookies)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, new Uri(Url(tenant), path));
+            request.Headers.Add("Cookie", cookies);
+            return await Server.CreateClient().SendAsync(request);
+        }
+
+        public async Task WithUsersAsync(string email, Func<UserManager<IdentityUser>, IdentityUser, Task> action)
+        {
+            await using var scope = Services.CreateAsyncScope();
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>();
+            await action(users, (await users.FindByEmailAsync(email))!);
+        }
+
+        /// <summary>The system's view of the database, for test data and assertions.</summary>
         public async Task<T> WithDbAsync<T>(Func<CrmDbContext, Task<T>> action)
         {
             await using var scope = Services.CreateAsyncScope();
-            return await action(scope.ServiceProvider.GetRequiredService<CrmDbContext>());
+            await using var db = scope.ServiceProvider.SystemDb();
+            return await action(db);
         }
 
         /// <summary>Sends a request as if it came from the given network address.</summary>

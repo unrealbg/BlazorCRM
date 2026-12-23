@@ -23,21 +23,14 @@ namespace Crm.Infrastructure.Identity
                 return false;
             }
 
-            var claims = await _users.GetClaimsAsync(user);
-            foreach (var claim in claims)
-            {
-                if (!string.Equals(claim.Type, "tenant", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (Guid.TryParse(claim.Value, out var claimedTenantId) && claimedTenantId == tenantId)
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            // An account belongs to one tenant. Roles are not stored per tenant, so an account with several
+            // memberships would carry its role from one tenant into another; it is refused everywhere.
+            var tenants = (await _users.GetClaimsAsync(user))
+                .Where(c => c.Type == TenantClaims.TenantId)
+                .Select(c => c.Value)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            return tenants.Length == 1 && Guid.TryParse(tenants[0], out var only) && only == tenantId;
         }
     }
 }

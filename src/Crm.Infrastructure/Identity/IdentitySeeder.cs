@@ -2,6 +2,7 @@ namespace Crm.Infrastructure.Identity
 {
     using Crm.Application.Common.Multitenancy;
     using Crm.Domain.Entities;
+    using Crm.Infrastructure.Multitenancy;
     using Crm.Infrastructure.Persistence;
     using Microsoft.AspNetCore.Identity;
     using Microsoft.EntityFrameworkCore;
@@ -17,13 +18,6 @@ namespace Crm.Infrastructure.Identity
         public const string PublishedAdminPassword = "Admin123$";
 
         private sealed class IdentitySeederLog { }
-        private sealed class SeedTenantProvider : ITenantProvider
-        {
-            public SeedTenantProvider(Guid tenantId) => TenantId = tenantId;
-
-            public Guid TenantId { get; }
-        }
-
         public static async Task SeedAsync(IServiceProvider services, IConfiguration configuration)
         {
             using var scope = services.CreateScope();
@@ -37,7 +31,7 @@ namespace Crm.Infrastructure.Identity
             var tenantSlug = string.IsNullOrWhiteSpace(options.DefaultTenantSlug) ? "demo" : options.DefaultTenantSlug;
             var tenantName = string.IsNullOrWhiteSpace(options.DefaultTenantName) ? "Demo" : options.DefaultTenantName;
 
-            await using var seedDb = new CrmDbContext(dbOptions, new SeedTenantProvider(Guid.Empty));
+            await using var seedDb = new CrmDbContext(dbOptions, new SystemTenantProvider(Guid.Empty));
             var tenant = await seedDb.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Slug == tenantSlug);
             if (tenant is null)
             {
@@ -121,6 +115,13 @@ namespace Crm.Infrastructure.Identity
                 logger.LogInformation("Admin user '{AdminEmail}' already exists.", adminEmail);
             }
 
+            // Before the roles: a refused account must not keep them.
+            var claims = await userManager.GetClaimsAsync(admin);
+            if (claims.Any(c => c.Type == "tenant" && c.Value != tenant.Id.ToString()))
+            {
+                throw new InvalidOperationException("Seed:AdminEmail belongs to another tenant. Use a separate account for each tenant.");
+            }
+
             foreach (var role in adminRolesCfg)
             {
                 if (!await userManager.IsInRoleAsync(admin, role))
@@ -134,8 +135,7 @@ namespace Crm.Infrastructure.Identity
                 }
             }
 
-            var claims = await userManager.GetClaimsAsync(admin);
-            if (!claims.Any(c => c.Type == "tenant" && c.Value == tenant.Id.ToString()))
+            if (!claims.Any(c => c.Type == "tenant"))
             {
                 await userManager.AddClaimAsync(admin, new System.Security.Claims.Claim("tenant", tenant.Id.ToString()));
             }

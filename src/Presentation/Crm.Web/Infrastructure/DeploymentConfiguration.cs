@@ -78,9 +78,9 @@ namespace Crm.Web.Infrastructure
                 errors.Add("Jwt:AccessTokenMinutes must be between 1 and 1440.");
             }
 
-            if (configuration.GetValue<int?>("Session:RevalidationSeconds") is int seconds and (< 0 or > 3600))
+            if (configuration.GetValue<int?>("Session:RevalidationSeconds") is int seconds and (< 5 or > 300))
             {
-                errors.Add("Session:RevalidationSeconds must be between 0 and 3600.");
+                errors.Add("Session:RevalidationSeconds must be between 5 and 300.");
             }
 
             if (IsMissingOrPlaceholder(configuration["Tenancy:BaseDomain"]))

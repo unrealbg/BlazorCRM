@@ -9,14 +9,13 @@ namespace Crm.Web.Tests.Postgres
 
     /// <summary>
     /// Two tenants with synthetic data in one database. alice (Admin) and amy (User) belong to alpha,
-    /// bob (Admin) belongs to beta, and carol (Admin) belongs to both.
+    /// bob (Admin) belongs to beta.
     /// </summary>
     public sealed class TwoTenants : IAsyncLifetime
     {
         public const string Alice = "alice@alpha.test";
         public const string Amy = "amy@alpha.test";
         public const string Bob = "bob@beta.test";
-        public const string Carol = "carol@both.test";
 
         public PostgresServer Server { get; } = new();
 
@@ -31,7 +30,7 @@ namespace Crm.Web.Tests.Postgres
             await Server.InitializeAsync();
             App = new PostgresApp(await Server.NewDatabaseAsync());
             await using var scope = App.Services.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<CrmDbContext>();
+            await using var db = scope.ServiceProvider.SystemDb();
             var alpha = await db.Tenants.SingleAsync(t => t.Slug == "alpha");
             var beta = new Tenant { Id = Guid.NewGuid(), Slug = "beta", Name = "Beta" };
             db.Tenants.Add(beta);
@@ -39,7 +38,6 @@ namespace Crm.Web.Tests.Postgres
 
             await App.AddUserAsync(Amy, "User", alpha);
             await App.AddUserAsync(Bob, "Admin", beta);
-            await App.AddUserAsync(Carol, "Admin", alpha, beta);
 
             Alpha = await SeedAsync(db, alpha, Alice);
             Beta = await SeedAsync(db, beta, Bob);

@@ -30,7 +30,7 @@ namespace Crm.Infrastructure.Persistence
                 return;
             }
 
-            // No active tenant means startup work such as seeding, which must name the tenant explicitly.
+            // Only a system context gets here without an active tenant. It must name the tenant explicitly.
             Guid? activeTenant = currentTenantId is Guid id && id != Guid.Empty ? id : null;
             foreach (var entry in entries)
             {

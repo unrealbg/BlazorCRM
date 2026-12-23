@@ -44,7 +44,9 @@ Seed__AdminEmail="<admin email>"
 Seed__AdminPassword="<private, 12 characters or more>"
 ```
 
-`Seed:AdminPassword` is needed only for the first start; remove it afterwards. For an existing user, every start grants the seed roles and the default tenant again but never changes the password. To demote that user, remove `Seed:AdminEmail` first.
+`Seed:AdminPassword` is needed only for the first start; remove it afterwards. For an existing user, every start grants the seed roles and the default tenant again but never changes the password. To demote that user, remove `Seed:AdminEmail` first. The application refuses to start if that account belongs to another tenant.
+
+The update that adds `UserSessions` ends all earlier sign-ins; users sign in once more. Rows of old sessions are kept. Deleting a row ends that sign-in, so rows older than the sign-ins you want to keep can be deleted at any time.
 
 The application refuses to start when:
 
@@ -76,4 +78,4 @@ Caddy terminates TLS and passes on the original host, which selects the tenant:
 
 - Back up the uploads folder together with the database.
 - The Data Protection keys that encrypt cookies are stored unencrypted in the `DataProtectionKeys` table. Treat database backups as secrets.
-- Notifications, output cache and rate limits live in the memory of one process. Run a single instance.
+- Notifications and rate limits live in the memory of one process. Run a single instance.

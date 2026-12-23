@@ -1,6 +1,7 @@
 namespace Crm.Infrastructure.Services
 {
     using System.Text;
+    using Crm.Application.Security;
     using Crm.Application.Services;
     using Crm.Contracts.Paging;
     using Crm.Domain.Entities;
@@ -10,10 +11,12 @@ namespace Crm.Infrastructure.Services
     public class EfContactService : IContactService
     {
         private readonly IDbContextFactory<CrmDbContext> _contexts;
+        private readonly IMutationAuthorizer _authorizer;
 
-        public EfContactService(IDbContextFactory<CrmDbContext> contexts)
+        public EfContactService(IDbContextFactory<CrmDbContext> contexts, IMutationAuthorizer authorizer)
         {
             _contexts = contexts;
+            _authorizer = authorizer;
         }
 
         public async Task<PagedResult<Contact>> SearchAsync(
@@ -101,6 +104,9 @@ namespace Crm.Infrastructure.Services
 
         public async Task<int> ImportCsvAsync(Stream csvStream, CancellationToken ct = default)
         {
+            // Saving asks only for the right to write contacts.
+            await _authorizer.EnsureAsync([Permissions.Contacts_Import], ct);
+
             await using var db = _contexts.CreateDbContext();
             using var reader = new StreamReader(csvStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
             _ = await reader.ReadLineAsync();

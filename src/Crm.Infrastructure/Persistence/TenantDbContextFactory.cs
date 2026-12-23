@@ -2,6 +2,7 @@ namespace Crm.Infrastructure.Persistence
 {
     using Crm.Application.Common.Abstractions;
     using Crm.Application.Common.Multitenancy;
+    using Crm.Application.Security;
     using Microsoft.EntityFrameworkCore;
 
     /// <summary>
@@ -14,14 +15,16 @@ namespace Crm.Infrastructure.Persistence
         private readonly DbContextOptions<CrmDbContext> _options;
         private readonly ITenantProvider _tenant;
         private readonly ICurrentUser? _user;
+        private readonly IMutationAuthorizer? _authorizer;
 
-        public TenantDbContextFactory(DbContextOptions<CrmDbContext> options, ITenantProvider tenant, ICurrentUser? user = null)
+        public TenantDbContextFactory(DbContextOptions<CrmDbContext> options, ITenantProvider tenant, ICurrentUser? user = null, IMutationAuthorizer? authorizer = null)
         {
             _options = options;
             _tenant = tenant;
             _user = user;
+            _authorizer = authorizer;
         }
 
-        public CrmDbContext CreateDbContext() => new(_options, _tenant, _user);
+        public CrmDbContext CreateDbContext() => new(_options, _tenant, _user, _authorizer);
     }
 }

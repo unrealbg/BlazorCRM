@@ -1,0 +1,124 @@
+namespace Crm.Infrastructure.Identity
+{
+    using System.Security.Claims;
+    using Crm.Application.Common.Multitenancy;
+    using Crm.Infrastructure.Persistence;
+    using Crm.Infrastructure.Security;
+    using Microsoft.AspNetCore.Identity;
+    using Microsoft.EntityFrameworkCore;
+    using Microsoft.Extensions.Configuration;
+
+    /// <summary>Starts, checks and ends sign-in sessions. Every check reads the database.</summary>
+    public sealed class UserSessionService
+    {
+        public const string SessionClaim = "session_id";
+
+        private const int DefaultRevalidationSeconds = 30;
+        private const int MinimumRevalidationSeconds = 5;
+
+        private readonly CrmDbContext _db;
+        private readonly UserManager<IdentityUser> _users;
+        private readonly IUserClaimsPrincipalFactory<IdentityUser> _principals;
+        private readonly IUserTenantMembership _membership;
+
+        public UserSessionService(
+            CrmDbContext db,
+            UserManager<IdentityUser> users,
+            IUserClaimsPrincipalFactory<IdentityUser> principals,
+            IUserTenantMembership membership)
+        {
+            _db = db;
+            _users = users;
+            _principals = principals;
+            _membership = membership;
+        }
+
+        /// <summary>
+        /// How long an open circuit or hub connection may keep reading before it is checked again.
+        /// HTTP requests and changes to data do not wait for this: they are checked every time.
+        /// </summary>
+        public static TimeSpan GetRevalidationInterval(IConfiguration configuration)
+            => TimeSpan.FromSeconds(Math.Max(MinimumRevalidationSeconds, configuration.GetValue<int?>("Session:RevalidationSeconds") ?? DefaultRevalidationSeconds));
+
+        public static Guid? GetSessionId(ClaimsPrincipal? principal)
+            => Guid.TryParse(principal?.FindFirstValue(SessionClaim), out var id) ? id : null;
+
+        public async Task<Guid> StartAsync(IdentityUser user, Guid tenantId, CancellationToken ct = default)
+        {
+            var session = new UserSession
+            {
+                Id = Guid.NewGuid(),
+                UserId = user.Id,
+                TenantId = tenantId,
+                SecurityStampHash = HashStamp(user),
+                CreatedAtUtc = DateTime.UtcNow
+            };
+            _db.UserSessions.Add(session);
+            await _db.SaveChangesAsync(ct);
+            return session.Id;
+        }
+
+        /// <summary>Returns the user of a session that is still valid for the tenant, or null.</summary>
+        public async Task<IdentityUser?> GetActiveUserAsync(Guid sessionId, string userId, Guid tenantId, CancellationToken ct = default)
+        {
+            var session = await _db.UserSessions.AsNoTracking()
+                .FirstOrDefaultAsync(s => s.Id == sessionId && s.UserId == userId && s.TenantId == tenantId && s.RevokedAtUtc == null, ct);
+            if (session is null
+                || await _users.FindByIdAsync(userId) is not { } user
+                || session.SecurityStampHash != HashStamp(user)
+                || IsBlocked(user)
+                || !await _membership.IsMemberAsync(userId, tenantId, ct))
+            {
+                return null;
+            }
+
+            return user;
+        }
+
+        /// <summary>Returns the principal with its current roles and claims, or null when the session is no longer valid.</summary>
+        public async Task<ClaimsPrincipal?> ValidateAsync(ClaimsPrincipal? principal, CancellationToken ct = default)
+        {
+            if (principal.GetActiveTenantId() is not Guid tenantId
+                || GetSessionId(principal) is not Guid sessionId
+                || principal!.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } userId
+                || await GetActiveUserAsync(sessionId, userId, tenantId, ct) is not { } user)
+            {
+                return null;
+            }
+
+            var refreshed = await _principals.CreateAsync(user);
+            ((ClaimsIdentity)refreshed.Identity!).AddClaims(principal.Claims
+                .Where(c => TenantClaims.IsTenantClaim(c.Type) || c.Type == SessionClaim)
+                .Select(c => new Claim(c.Type, c.Value)));
+            return refreshed;
+        }
+
+        /// <summary>Ends one session, with its refresh tokens. Other sessions of the user are not affected.</summary>
+        public async Task RevokeAsync(Guid sessionId, string? ip, CancellationToken ct = default)
+        {
+            var now = DateTime.UtcNow;
+            foreach (var session in await _db.UserSessions.AsTracking().Where(s => s.Id == sessionId && s.RevokedAtUtc == null).ToListAsync(ct))
+            {
+                session.RevokedAtUtc = now;
+            }
+
+            foreach (var token in await _db.RefreshTokens.AsTracking().Where(t => t.SessionId == sessionId && !t.IsRevoked).ToListAsync(ct))
+            {
+                token.IsRevoked = true;
+                token.RevokedAtUtc = now;
+                token.RevokedByIp = ip;
+            }
+
+            await _db.SaveChangesAsync(ct);
+        }
+
+        /// <summary>
+        /// True for a lockout set on purpose. The short one after failed passwords only stops new sign-ins:
+        /// otherwise anyone who knows an email address could interrupt that user's work.
+        /// </summary>
+        private bool IsBlocked(IdentityUser user)
+            => user.LockoutEnabled && user.LockoutEnd > DateTimeOffset.UtcNow + _users.Options.Lockout.DefaultLockoutTimeSpan;
+
+        private static string HashStamp(IdentityUser user) => JwtTokenService.HashRefresh(user.SecurityStamp ?? string.Empty);
+    }
+}

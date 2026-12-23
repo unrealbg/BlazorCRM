@@ -8,8 +8,8 @@ namespace Crm.Infrastructure.Identity
     using Microsoft.Extensions.Options;
 
     /// <summary>
-    /// Stored "tenant" claims are memberships and a user may have several. They must not reach the session
-    /// principal, which carries only the tenant the user signed in to (added by the login endpoint).
+    /// A stored "tenant" claim is a membership. It must not reach the session principal, which carries only
+    /// the tenant and session of the sign-in (added by the login endpoint).
     /// </summary>
     public sealed class TenantClaimsPrincipalFactory : UserClaimsPrincipalFactory<IdentityUser, IdentityRole>
     {
@@ -21,7 +21,7 @@ namespace Crm.Infrastructure.Identity
         protected override async Task<ClaimsIdentity> GenerateClaimsAsync(IdentityUser user)
         {
             var identity = await base.GenerateClaimsAsync(user);
-            foreach (var claim in identity.Claims.Where(c => TenantClaims.IsTenantClaim(c.Type)).ToList())
+            foreach (var claim in identity.Claims.Where(c => TenantClaims.IsTenantClaim(c.Type) || c.Type == UserSessionService.SessionClaim).ToList())
             {
                 identity.RemoveClaim(claim);
             }

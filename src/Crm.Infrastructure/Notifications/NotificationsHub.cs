@@ -4,6 +4,7 @@ namespace Crm.Infrastructure.Notifications
     using System.Security.Claims;
     using System.Threading.Tasks;
     using Crm.Application.Common.Multitenancy;
+    using Crm.Infrastructure.Identity;
     using Microsoft.AspNetCore.Authorization;
     using Microsoft.AspNetCore.Connections.Features;
     using Microsoft.AspNetCore.SignalR;
@@ -20,7 +21,7 @@ namespace Crm.Infrastructure.Notifications
         private readonly TimeSpan _lifetime;
 
         public NotificationsHub(IConfiguration configuration)
-            => _lifetime = TimeSpan.FromSeconds(Math.Max(5, configuration.GetValue<int?>("Session:RevalidationSeconds") ?? 300));
+            => _lifetime = UserSessionService.GetRevalidationInterval(configuration);
 
         public static string TenantGroup(Guid tenantId) => $"tenant:{tenantId:N}";
 

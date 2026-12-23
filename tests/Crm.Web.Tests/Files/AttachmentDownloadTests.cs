@@ -61,7 +61,7 @@ namespace Crm.Web.Tests.Files
         private static async Task SeedAsync(IServiceProvider services, Guid tenantId)
         {
             using var scope = services.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<CrmDbContext>();
+            await using var db = scope.ServiceProvider.SystemDb();
             await db.Database.EnsureCreatedAsync();
 
             if (!await db.Tenants.AnyAsync(t => t.Id == tenantId))
@@ -139,7 +139,7 @@ namespace Crm.Web.Tests.Files
             Guid attachmentId;
             await using (var scope = factory.Services.CreateAsyncScope())
             {
-                var db = scope.ServiceProvider.GetRequiredService<CrmDbContext>();
+                await using var db = scope.ServiceProvider.SystemDb();
                 var storage = scope.ServiceProvider.GetRequiredService<IFileStorage>();
                 await using var content = new MemoryStream(Encoding.UTF8.GetBytes("hello"));
 

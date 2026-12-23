@@ -2,9 +2,13 @@ namespace Crm.Infrastructure.Persistence
 {
     using Crm.Application.Common.Abstractions;
     using Crm.Application.Common.Multitenancy;
+    using Crm.Application.Common.Behaviors;
+    using Crm.Application.Security;
     using Crm.Domain.Common;
     using Crm.Domain.Entities;
     using Crm.Infrastructure.Auditing;
+    using Crm.Infrastructure.Identity;
+    using Crm.Infrastructure.Multitenancy;
     using Crm.Infrastructure.Security;
     using Microsoft.AspNetCore.Identity;
     using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -17,11 +21,13 @@ namespace Crm.Infrastructure.Persistence
     {
         private readonly ITenantProvider _tenantProvider;
         private readonly ICurrentUser? _currentUser;
+        private readonly IMutationAuthorizer? _authorizer;
 
-        public CrmDbContext(DbContextOptions<CrmDbContext> options, ITenantProvider tenantProvider, ICurrentUser? currentUser = null) : base(options)
+        public CrmDbContext(DbContextOptions<CrmDbContext> options, ITenantProvider tenantProvider, ICurrentUser? currentUser = null, IMutationAuthorizer? authorizer = null) : base(options)
         {
             _tenantProvider = tenantProvider;
             _currentUser = currentUser;
+            _authorizer = authorizer;
         }
 
         public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = default!;
@@ -51,6 +57,8 @@ namespace Crm.Infrastructure.Persistence
         public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
 
         public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+
+        public DbSet<UserSession> UserSessions => Set<UserSession>();
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -221,6 +229,15 @@ namespace Crm.Infrastructure.Persistence
                 b.HasIndex(x => new { x.UserId, x.TenantId });
                 b.HasIndex(x => new { x.UserId, x.TenantId, x.IsRevoked });
                 b.HasIndex(x => x.ExpiresAtUtc);
+                b.HasIndex(x => x.SessionId);
+            });
+
+            builder.Entity<UserSession>(b =>
+            {
+                b.HasKey(x => x.Id);
+                b.Property(x => x.UserId).IsRequired();
+                b.Property(x => x.SecurityStampHash).IsRequired();
+                b.HasIndex(x => x.UserId);
             });
 
             builder.Entity<SearchResultRow>(b =>
@@ -228,6 +245,31 @@ namespace Crm.Infrastructure.Persistence
                 b.HasNoKey();
                 b.ToView(null);
             });
+        }
+
+        /// <summary>
+        /// Refuses changes to tenant data unless the current user may make them now, or this context was
+        /// created explicitly for the system. A context that cannot check refuses as well.
+        /// </summary>
+        private async Task AuthorizeAsync(CancellationToken ct)
+        {
+            if (_tenantProvider is SystemTenantProvider)
+            {
+                return;
+            }
+
+            var required = TenantWritePermissions.For(ChangeTracker);
+            if (required.Count == 0)
+            {
+                return;
+            }
+
+            if (_authorizer is null)
+            {
+                throw new PermissionDeniedException(string.Join(", ", required), isAuthenticated: false);
+            }
+
+            await _authorizer.EnsureAsync(required, ct);
         }
 
         public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -244,6 +286,7 @@ namespace Crm.Infrastructure.Persistence
 
         public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
         {
+            await AuthorizeAsync(cancellationToken);
             await TenantWriteGuard.EnforceAsync(this, _tenantProvider.CurrentTenantId, cancellationToken);
 
             foreach (var entry in ChangeTracker.Entries<Crm.Domain.Common.IHasCreatedAt>())

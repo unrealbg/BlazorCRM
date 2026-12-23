@@ -73,7 +73,7 @@ the demo data are created on the first start. `localhost` is the default tenant;
 | `ConnectionStrings:DefaultConnection` | Npgsql connection string. Required. |
 | `Jwt:Key`, `Jwt:Issuer`, `Jwt:Audience` | Token signing. The key is random per start in Development, required elsewhere (32 bytes or more). |
 | `Jwt:AccessTokenMinutes` | Access token lifetime, 60 by default. |
-| `Session:RevalidationSeconds` | How often a signed-in session is checked again against the database, 300 by default. |
+| `Session:RevalidationSeconds` | How long an open page or hub connection may keep reading before its session is checked again: 5 to 300, 30 by default. See [When access ends](#when-access-ends). |
 | `Tenancy:BaseDomain` | Tenants are served at `<slug>.<BaseDomain>`. |
 | `Tenancy:DefaultTenantSlug`, `Tenancy:DefaultTenantName` | The tenant created on the first start. |
 | `Seed:AdminEmail`, `Seed:AdminPassword`, `Seed:AdminRoles` | The first administrator. There is no default password. |
@@ -124,13 +124,36 @@ Manual EF commands:
 
 - Authentication: Cookie (web) and JWT (API). A policy scheme chooses based on Authorization header.
 - Every page requires a signed-in user unless it is marked `[AllowAnonymous]` (see `Components/Pages/_Imports.razor`).
-- Policies/Permissions: see Crm.Application.Security.Permissions and Program.cs. Commands that change data declare `[RequiresPermission]`.
-- Roles: Admin/Manager/User (seeded). A role applies in every tenant the user belongs to, so use separate accounts for people who need different roles per tenant.
-- Tenancy: the host selects the tenant. A cookie or token is accepted only on the host of the tenant it was issued for, also for users who belong to several tenants.
+- Policies/Permissions: see Crm.Application.Security.Permissions and Program.cs. Hiding a button is not a check: `CrmDbContext.SaveChangesAsync` refuses every change to tenant data unless the user has the permission in the database at that moment. This covers pages, commands, API endpoints, imports, attachments and Kanban moves. A new kind of tenant data is refused until `TenantWritePermissions` names its permission. Only code that asks for a `SystemTenantProvider` context, such as seeding, writes without a user.
+- Do not change tenant data with `ExecuteUpdate`, `ExecuteDelete` or raw SQL: they skip these checks.
+- Roles: Admin/Manager/User (seeded). Roles are not stored per tenant, so **an account belongs to exactly one tenant**. An account with two `tenant` claims is refused in both. Someone who works in two tenants needs two accounts, and the public demo account must be a synthetic one that exists only in the demo tenant.
+- Tenancy: the host selects the tenant. A cookie or token is accepted only on the host of the tenant it was issued for.
 - Reads use global query filters. Writes pass `TenantWriteGuard`, which rejects foreign records, moving a record to another tenant, and links to records or users of another tenant.
-- Sessions are checked again periodically: a password change, lockout or lost membership ends them, and also stops refresh tokens. Notification hub connections are closed after the same interval (`Session:RevalidationSeconds`, default 300) and must authenticate again. An issued access token stays valid until it expires (`Jwt:AccessTokenMinutes`).
-- Cached responses are stored per tenant and user, and served only after authorization.
+- Every sign-in is a row in `UserSessions`. The cookie, the access tokens and the refresh tokens of that sign-in are valid only while it is.
+- Protected API responses are not cached: there is no output cache, and they are sent with `Cache-Control: private, no-store`.
 - Antiforgery: HTML form endpoints (/auth/login and /auth/logout) validate antiforgery tokens. The Blazor forms include <AntiforgeryToken /> inside the form body (not in <head>).
+
+### When access ends
+
+After a lost membership or role, a password change, a deleted account, a sign-out or a lockout set by an administrator:
+
+| What | When it stops |
+| --- | --- |
+| Changing data, from any open page, token or cookie | At once. The database is asked for every change. |
+| API requests and page loads with an issued cookie or access token | With the next request. |
+| Refresh token | At once. A user who only lost a role keeps the session, with the current roles. |
+| Reading in an open Blazor page | At most `Session:RevalidationSeconds` (30 by default) plus the time of one check. The page then asks to sign in again. |
+| Notification hub connection | After the same interval, plus about a second. It must connect and authenticate again. |
+
+A change that was already being saved when access ended may still complete.
+
+Signing out ends the session of that browser, in all its tabs, or of that token (`/api/auth/logout`). Presenting a used
+refresh token ends the session it belongs to. Neither affects the user's other devices; changing the password ends all of them.
+
+Two cases to know:
+
+- Failed passwords lock new sign-ins for five minutes but do not interrupt sessions that are already open. To block a user, set a lockout end far in the future.
+- A lost membership or a lockout suspends sign-ins instead of deleting them: if it is taken back, those that have not expired work again. To end them for good, change the password as well.
 
 ## Performance notes
 
@@ -145,7 +168,7 @@ Auth
 
 - POST /api/auth/login — issue JWT + refresh token
 - POST /api/auth/refresh — rotate refresh token
-- POST /api/auth/logout — revoke all refresh tokens of the user in this tenant
+- POST /api/auth/logout — end the session of the presented token, with its refresh token
 
 Example: login (JWT)
 

@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server.Circuits;
 using Crm.Infrastructure.Seeding;
 using Crm.Application;
+using Crm.Application.Common.Behaviors;
 using Crm.Application.Common.Multitenancy;
 using Crm.Infrastructure.Multitenancy;
 using Crm.Application.Security;
@@ -52,7 +53,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.ResponseCompression;
-using Microsoft.AspNetCore.OutputCaching;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
@@ -104,6 +104,7 @@ builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddScoped(typeof(IPipelineBehavior<,>), typeof(PermissionBehavior<,>));
 builder.Services.AddApplication();
 builder.Services.AddScoped<IPermissionEvaluator, PermissionEvaluator>();
+builder.Services.AddScoped<IMutationAuthorizer, MutationAuthorizer>();
 
 // Tenant provider
 builder.Services.AddHttpContextAccessor();
@@ -117,7 +118,7 @@ builder.Services.AddScoped<ITenantUserDirectory, TenantUserDirectory>();
 builder.Services.AddScoped<CurrentPrincipal>();
 builder.Services.AddScoped<ICurrentPrincipal>(sp => sp.GetRequiredService<CurrentPrincipal>());
 builder.Services.AddScoped<CircuitHandler, TenantCircuitHandler>();
-builder.Services.AddScoped<SessionValidator>();
+builder.Services.AddScoped<UserSessionService>();
 builder.Services.AddScoped<AuthenticationStateProvider, RevalidatingSessionStateProvider>();
 builder.Services.AddScoped<IUserTenantMembership, IdentityUserTenantMembership>();
 builder.Services.AddScoped<ICurrentUser, CurrentUser>();
@@ -238,6 +239,7 @@ builder.Services.AddAuthentication(options =>
         ValidateIssuer = true,
         ValidateAudience = true
     };
+    o.Events = new JwtBearerEvents { OnTokenValidated = RequestSessionValidation.ValidateTokenAsync };
 })
 .AddCookie(IdentityConstants.ApplicationScheme, o =>
 {
@@ -247,7 +249,7 @@ builder.Services.AddAuthentication(options =>
     o.SlidingExpiration = true;
     o.ExpireTimeSpan = TimeSpan.FromDays(3); // tighter lifetime
     ConfigureCookie(o.Cookie, "Auth");
-    o.Events.OnValidatePrincipal = CookieSessionValidation.ValidateAsync;
+    o.Events.OnValidatePrincipal = RequestSessionValidation.ValidateCookieAsync;
 
     // API clients need a status code; the login page would look like a successful response to them.
     // The framework's own handlers already do this for endpoints it recognizes as APIs, such as SignalR hubs.
@@ -351,22 +353,6 @@ builder.Services.AddResponseCompression(options =>
     options.EnableForHttps = true;
     options.Providers.Add<GzipCompressionProvider>();
     options.Providers.Add<BrotliCompressionProvider>();
-});
-
-// Output caching for GET endpoints
-builder.Services.AddOutputCache(o =>
-{
-    o.AddPolicy("companies", new TenantScopedOutputCachePolicy(
-        TimeSpan.FromSeconds(30),
-        "search",
-        "industry",
-        "sortBy",
-        "sortDir",
-        "page",
-        "pageSize"));
-    o.AddPolicy("industries", new TenantScopedOutputCachePolicy(
-        TimeSpan.FromMinutes(5),
-        "search"));
 });
 
 // EF-backed services
@@ -683,13 +669,6 @@ app.UseMiddleware<TenantClaimGuardMiddleware>();
 app.UseRateLimiter();
 app.UseAuthorization();
 
-// Must stay after authorization, otherwise a stored response is served before the caller is checked.
-var enableOutputCache = !app.Environment.IsEnvironment(DeploymentConfiguration.TestingEnvironment) || app.Configuration.GetValue<bool>("OutputCache:EnableInTesting");
-if (enableOutputCache)
-{
-    app.UseOutputCache();
-}
-
 // Consistent ProblemDetails for auth failures on API endpoints
 app.UseStatusCodePages(async statusContext =>
 {
@@ -715,7 +694,7 @@ app.UseStatusCodePages(async statusContext =>
 app.UseAntiforgery();
 
 // Login (HTML form) endpoint — cookie sign-in
-app.MapPost("/auth/login", async (HttpContext ctx, IAntiforgery antiforgery, UserManager<IdentityUser> users, SignInManager<IdentityUser> signIn, ITenantContextAccessor tenantContextAccessor, IUserTenantMembership membership) =>
+app.MapPost("/auth/login", async (HttpContext ctx, IAntiforgery antiforgery, UserManager<IdentityUser> users, SignInManager<IdentityUser> signIn, ITenantContextAccessor tenantContextAccessor, IUserTenantMembership membership, UserSessionService sessions) =>
 {
     try
     {
@@ -746,10 +725,17 @@ app.MapPost("/auth/login", async (HttpContext ctx, IAntiforgery antiforgery, Use
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     }
 
+    if (UserSessionService.GetSessionId(ctx.User) is Guid replaced)
+    {
+        // The new cookie replaces this session, so a later sign-out could no longer reach it.
+        await sessions.RevokeAsync(replaced, ctx.Connection.RemoteIpAddress?.ToString());
+    }
+
     var claims = new List<Claim>
     {
         new(TenantClaims.TenantId, tenantContext.TenantId.ToString()),
-        new(TenantClaims.TenantSlug, tenantContext.TenantSlug)
+        new(TenantClaims.TenantSlug, tenantContext.TenantSlug),
+        new(UserSessionService.SessionClaim, (await sessions.StartAsync(user, tenantContext.TenantId, ctx.RequestAborted)).ToString())
     };
 
     if (!string.IsNullOrWhiteSpace(tenantContext.TenantName))
@@ -762,7 +748,7 @@ app.MapPost("/auth/login", async (HttpContext ctx, IAntiforgery antiforgery, Use
 }).AllowAnonymous().RequireRateLimiting("auth"); // Form posts include antiforgery token from the page
 
 // Logout (HTML form) endpoint — cookie sign-out
-app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, SignInManager<IdentityUser> signIn) =>
+app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, SignInManager<IdentityUser> signIn, UserSessionService sessions) =>
 {
     try
     {
@@ -771,6 +757,12 @@ app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, Si
     catch (AntiforgeryValidationException)
     {
         return Results.BadRequest("Invalid request. Please refresh the page and try again.");
+    }
+
+    if (UserSessionService.GetSessionId(ctx.User) is Guid sessionId)
+    {
+        // Deleting the cookie is not enough: other tabs and copies of it belong to the same session.
+        await sessions.RevokeAsync(sessionId, ctx.Connection.RemoteIpAddress?.ToString());
     }
 
     await signIn.SignOutAsync();
@@ -785,6 +777,7 @@ app.MapPost("/api/auth/login", async (
     ITokenService tokens,
     ITenantContextAccessor tenantContextAccessor,
     IUserTenantMembership membership,
+    UserSessionService sessions,
     CrmDbContext db,
     HttpContext ctx) =>
 {
@@ -805,8 +798,9 @@ app.MapPost("/api/auth/login", async (
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     }
 
-    var res = BindToSecurityStamp(tokens.CreateToken(user.Id, user.UserName!, tenantContext.TenantId, tenantContext.TenantSlug, await users.GetRolesAsync(user)), user);
-    db.RefreshTokens.Add(NewRefreshToken(res, user.Id, tenantContext.TenantId, ctx));
+    var sessionId = await sessions.StartAsync(user, tenantContext.TenantId, ctx.RequestAborted);
+    var res = tokens.CreateToken(user.Id, user.UserName!, tenantContext.TenantId, tenantContext.TenantSlug, await users.GetRolesAsync(user), sessionId);
+    db.RefreshTokens.Add(NewRefreshToken(res, user.Id, tenantContext.TenantId, sessionId, ctx));
     await db.SaveChangesAsync();
     return Results.Ok(res);
 }).AllowAnonymous().RequireRateLimiting("auth");
@@ -817,7 +811,7 @@ app.MapPost("/api/auth/refresh", async (
     UserManager<IdentityUser> users,
     ITokenService tokens,
     ITenantContextAccessor tenantContextAccessor,
-    IUserTenantMembership membership,
+    UserSessionService sessions,
     CrmDbContext db,
     HttpContext ctx) =>
 {
@@ -836,8 +830,8 @@ app.MapPost("/api/auth/refresh", async (
 
     if (existing.IsRevoked)
     {
-        // A rotated token came back: assume it was stolen and end every session of the user in this tenant.
-        await RevokeRefreshTokensAsync(db, r => r.UserId == existing.UserId && r.TenantId == existing.TenantId, null, ctx);
+        // A rotated token came back: one of its holders stole it, so end that session, with its access tokens.
+        await sessions.RevokeAsync(existing.SessionId, ctx.Connection.RemoteIpAddress?.ToString());
         return Results.Unauthorized();
     }
 
@@ -846,26 +840,19 @@ app.MapPost("/api/auth/refresh", async (
         return Results.Unauthorized();
     }
 
-    var user = await users.FindByIdAsync(existing.UserId);
-    if (user is null || await users.IsLockedOutAsync(user) || !await membership.IsMemberAsync(user.Id, existing.TenantId, ctx.RequestAborted))
+    var user = await sessions.GetActiveUserAsync(existing.SessionId, existing.UserId, existing.TenantId, ctx.RequestAborted);
+    if (user is null)
     {
         return Results.Unauthorized();
     }
 
-    if (!req.RefreshToken.EndsWith(SecurityStampSuffix(user), StringComparison.Ordinal))
-    {
-        // The password or another credential changed after this token was issued.
-        await RevokeRefreshTokensAsync(db, r => r.Id == existing.Id, null, ctx);
-        return Results.Unauthorized();
-    }
-
-    var newToken = BindToSecurityStamp(tokens.CreateToken(user.Id, user.UserName!, existing.TenantId, tenantContext.TenantSlug, await users.GetRolesAsync(user)), user);
+    var newToken = tokens.CreateToken(user.Id, user.UserName!, existing.TenantId, tenantContext.TenantSlug, await users.GetRolesAsync(user), existing.SessionId);
 
     await using var tx = db.Database.IsInMemory() ? null : await db.Database.BeginTransactionAsync();
-    if (await RevokeRefreshTokensAsync(db, r => r.Id == existing.Id, JwtTokenService.HashRefresh(newToken.RefreshToken), ctx) != 1)
+    if (!await TryRotateAsync(db, existing.Id, JwtTokenService.HashRefresh(newToken.RefreshToken), ctx))
     {
         // Another request used the same token in the meantime: only one of them may continue the session.
-        await RevokeRefreshTokensAsync(db, r => r.UserId == existing.UserId && r.TenantId == existing.TenantId, null, ctx);
+        await sessions.RevokeAsync(existing.SessionId, ctx.Connection.RemoteIpAddress?.ToString());
         if (tx is not null)
         {
             await tx.CommitAsync();
@@ -874,7 +861,7 @@ app.MapPost("/api/auth/refresh", async (
         return Results.Unauthorized();
     }
 
-    db.RefreshTokens.Add(NewRefreshToken(newToken, user.Id, existing.TenantId, ctx));
+    db.RefreshTokens.Add(NewRefreshToken(newToken, user.Id, existing.TenantId, existing.SessionId, ctx));
     await db.SaveChangesAsync();
     if (tx is not null)
     {
@@ -884,24 +871,15 @@ app.MapPost("/api/auth/refresh", async (
     return Results.Ok(newToken);
 }).AllowAnonymous().RequireRateLimiting("auth");
 
-// Logout endpoint (revoke)
-app.MapPost("/api/auth/logout", async (
-    LogoutRequest req,
-    ICurrentUser current,
-    ITenantContextAccessor tenantContextAccessor,
-    CrmDbContext db,
-    HttpContext ctx) =>
+// Logout endpoint: ends the session of the presented token, not the user's other devices
+app.MapPost("/api/auth/logout", async (LogoutRequest req, UserSessionService sessions, HttpContext ctx) =>
 {
-    var userId = current.UserId;
-    if (string.IsNullOrEmpty(userId)) return Results.Unauthorized();
-
-    var tenantContext = tenantContextAccessor.Current;
-    if (tenantContext is null)
+    if (UserSessionService.GetSessionId(ctx.User) is not Guid sessionId)
     {
-        return Results.BadRequest("Tenant could not be resolved.");
+        return Results.Unauthorized();
     }
 
-    await RevokeRefreshTokensAsync(db, r => r.UserId == userId && r.TenantId == tenantContext.TenantId, null, ctx);
+    await sessions.RevokeAsync(sessionId, ctx.Connection.RemoteIpAddress?.ToString());
     return Results.NoContent();
 }).RequireAuthorization();
 
@@ -918,6 +896,13 @@ if (!app.Environment.IsEnvironment("Testing"))
 {
     api.WithApiVersionSet(app.NewApiVersionSet().HasApiVersion(new ApiVersion(1, 0)).Build()).MapToApiVersion(new ApiVersion(1, 0));
 }
+
+// Protected data is neither cached on the server nor kept by browsers and proxies.
+api.AddEndpointFilter(async (context, next) =>
+{
+    context.HttpContext.Response.Headers.CacheControl = "private, no-store";
+    return await next(context);
+});
 
 api.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 api.MapHealthChecks("/health/ready").AllowAnonymous();
@@ -1046,7 +1031,7 @@ api.MapGet("/companies", async (
 {
     var res = await companies.SearchAsync(request, industry, ct);
     return Results.Ok(res);
-}).CacheOutput("companies");
+});
 
 // Distinct industries for filter menu
 api.MapGet("/companies/industries", async (
@@ -1071,7 +1056,7 @@ api.MapGet("/companies/industries", async (
         .ToListAsync();
 
     return Results.Ok(list);
-}).CacheOutput("industries");
+});
 
 // Attachments download
 app.MapGet("/attachments/{id:guid}", async (Guid id, HttpContext ctx, CrmDbContext db, IAttachmentService svc, IOptions<Crm.Infrastructure.Files.AttachmentStorageOptions> options) =>
@@ -1144,16 +1129,12 @@ static async Task<IdentityUser?> CheckCredentialsAsync(UserManager<IdentityUser>
     return user is not null && (await signIn.CheckPasswordSignInAsync(user, password, lockoutOnFailure: true)).Succeeded ? user : null;
 }
 
-// The stored hash covers the whole refresh token, so a client cannot replace the suffix.
-static LoginResponse BindToSecurityStamp(LoginResponse token, IdentityUser user) => token with { RefreshToken = token.RefreshToken + SecurityStampSuffix(user) };
-
-static string SecurityStampSuffix(IdentityUser user) => "." + JwtTokenService.HashRefresh(user.SecurityStamp ?? string.Empty);
-
-static RefreshToken NewRefreshToken(LoginResponse token, string userId, Guid tenantId, HttpContext ctx) => new()
+static RefreshToken NewRefreshToken(LoginResponse token, string userId, Guid tenantId, Guid sessionId, HttpContext ctx) => new()
 {
     Id = Guid.NewGuid(),
     UserId = userId,
     TenantId = tenantId,
+    SessionId = sessionId,
     TokenHash = JwtTokenService.HashRefresh(token.RefreshToken),
     ExpiresAtUtc = DateTime.UtcNow.AddDays(14),
     CreatedAtUtc = DateTime.UtcNow,
@@ -1161,10 +1142,10 @@ static RefreshToken NewRefreshToken(LoginResponse token, string userId, Guid ten
     UserAgent = ctx.Request.Headers.UserAgent.ToString()
 };
 
-// Returns how many active tokens were revoked. The database decides, so concurrent callers cannot both win.
-static async Task<int> RevokeRefreshTokensAsync(CrmDbContext db, System.Linq.Expressions.Expression<Func<RefreshToken, bool>> filter, string? replacedByHash, HttpContext ctx)
+// Uses up a refresh token. The database decides, so of several concurrent callers only one succeeds.
+static async Task<bool> TryRotateAsync(CrmDbContext db, Guid tokenId, string replacedByHash, HttpContext ctx)
 {
-    var active = db.RefreshTokens.Where(filter).Where(r => !r.IsRevoked);
+    var active = db.RefreshTokens.Where(r => r.Id == tokenId && !r.IsRevoked);
     var now = DateTime.UtcNow;
     var ip = ctx.Connection.RemoteIpAddress?.ToString();
     if (!db.Database.IsInMemory())
@@ -1173,20 +1154,20 @@ static async Task<int> RevokeRefreshTokensAsync(CrmDbContext db, System.Linq.Exp
             .SetProperty(x => x.IsRevoked, true)
             .SetProperty(x => x.RevokedAtUtc, now)
             .SetProperty(x => x.RevokedByIp, ip)
-            .SetProperty(x => x.ReplacedByHash, x => replacedByHash ?? x.ReplacedByHash));
+            .SetProperty(x => x.ReplacedByHash, replacedByHash)) == 1;
     }
 
-    var tokens = await active.AsTracking().ToListAsync();
-    foreach (var token in tokens)
+    if (await active.AsTracking().FirstOrDefaultAsync() is not { } token)
     {
-        token.IsRevoked = true;
-        token.RevokedAtUtc = now;
-        token.RevokedByIp = ip;
-        token.ReplacedByHash = replacedByHash ?? token.ReplacedByHash;
+        return false;
     }
 
+    token.IsRevoked = true;
+    token.RevokedAtUtc = now;
+    token.RevokedByIp = ip;
+    token.ReplacedByHash = replacedByHash;
     await db.SaveChangesAsync();
-    return tokens.Count;
+    return true;
 }
 
 static async Task EnsureQuartzSchemaAsync(string connStr, Microsoft.Extensions.Logging.ILogger logger, string contentRoot, string? configuredPath)

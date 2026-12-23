@@ -49,7 +49,8 @@ namespace Crm.Web.Tests.Security
         [InlineData("Jwt:Issuer", null)]
         [InlineData("Jwt:Audience", " ")]
         [InlineData("Jwt:AccessTokenMinutes", "100000")]
-        [InlineData("Session:RevalidationSeconds", "-1")]
+        [InlineData("Session:RevalidationSeconds", "0")]
+        [InlineData("Session:RevalidationSeconds", "3600")]
         [InlineData("Tenancy:BaseDomain", "crm.yourdomain.com")]
         [InlineData("AllowedHosts", "crm.demo.test;*")]
         [InlineData("Attachments:UploadsRootPath", "wwwroot/uploads")]
@@ -69,6 +70,17 @@ namespace Crm.Web.Tests.Security
             {
                 Assert.DoesNotContain(value, error);
             }
+        }
+
+        [Theory]
+        [InlineData(null, 30)]
+        [InlineData("5", 5)]
+        [InlineData("0", 5)] // an open page would otherwise check without a pause
+        public void Open_Pages_Are_Checked_Again_After(string? configured, int seconds)
+        {
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection([new("Session:RevalidationSeconds", configured)]).Build();
+
+            Assert.Equal(TimeSpan.FromSeconds(seconds), Crm.Infrastructure.Identity.UserSessionService.GetRevalidationInterval(configuration));
         }
 
         [Fact]

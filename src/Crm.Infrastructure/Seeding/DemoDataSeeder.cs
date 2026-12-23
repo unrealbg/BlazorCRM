@@ -2,6 +2,7 @@ namespace Crm.Infrastructure.Seeding
 {
     using Crm.Application.Common.Multitenancy;
     using Crm.Domain.Entities;
+    using Crm.Infrastructure.Multitenancy;
     using Crm.Infrastructure.Persistence;
     using Microsoft.Extensions.Logging;
     using Microsoft.Extensions.Options;
@@ -11,12 +12,6 @@ namespace Crm.Infrastructure.Seeding
     public static class DemoDataSeeder
     {
         private sealed class DemoDataSeederLog { }
-        private sealed class SeedTenantProvider : ITenantProvider
-        {
-            public SeedTenantProvider(Guid tenantId) => TenantId = tenantId;
-            public Guid TenantId { get; }
-        }
-
         public static async Task SeedAsync(IServiceProvider sp, CancellationToken ct = default)
         {
             var logger = sp.GetRequiredService<ILogger<DemoDataSeederLog>>();
@@ -26,7 +21,7 @@ namespace Crm.Infrastructure.Seeding
             var tenantSlug = string.IsNullOrWhiteSpace(options.DefaultTenantSlug) ? "demo" : options.DefaultTenantSlug;
             var tenantName = string.IsNullOrWhiteSpace(options.DefaultTenantName) ? "Demo" : options.DefaultTenantName;
 
-            await using var seedDb = new CrmDbContext(dbOptions, new SeedTenantProvider(Guid.Empty));
+            await using var seedDb = new CrmDbContext(dbOptions, new SystemTenantProvider(Guid.Empty));
             var tenant = await seedDb.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Slug == tenantSlug, ct);
             if (tenant is null)
             {
@@ -47,7 +42,7 @@ namespace Crm.Infrastructure.Seeding
 
             var tenantId = tenant.Id;
 
-            await using var db = new CrmDbContext(dbOptions, new SeedTenantProvider(tenantId));
+            await using var db = new CrmDbContext(dbOptions, new SystemTenantProvider(tenantId));
 
             var pipeline = await db.Pipelines.FirstOrDefaultAsync(p => p.TenantId == tenantId && p.Name == "Sales", ct);
             if (pipeline is null)

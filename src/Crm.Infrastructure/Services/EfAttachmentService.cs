@@ -2,6 +2,7 @@ namespace Crm.Infrastructure.Services
 {
     using Crm.Application.Services;
     using Crm.Application.Files;
+    using Crm.Application.Security;
     using Crm.Domain.Entities;
     using Crm.Domain.Enums;
     using Crm.Infrastructure.Persistence;
@@ -12,16 +13,21 @@ namespace Crm.Infrastructure.Services
         private readonly IDbContextFactory<CrmDbContext> _contexts;
         private readonly IFileStorage _storage;
         private readonly Crm.Application.Common.Multitenancy.ITenantProvider _tenant;
+        private readonly IMutationAuthorizer _authorizer;
 
-        public EfAttachmentService(IDbContextFactory<CrmDbContext> contexts, IFileStorage storage, Crm.Application.Common.Multitenancy.ITenantProvider tenant)
+        public EfAttachmentService(IDbContextFactory<CrmDbContext> contexts, IFileStorage storage, Crm.Application.Common.Multitenancy.ITenantProvider tenant, IMutationAuthorizer authorizer)
         {
             _contexts = contexts;
             _storage = storage;
             _tenant = tenant;
+            _authorizer = authorizer;
         }
 
         public async Task<Attachment> UploadAsync(Stream content, string fileName, string contentType, RelatedToType relatedTo, Guid? relatedId, CancellationToken ct = default)
         {
+            // Before the content is stored; saving the record checks again.
+            await _authorizer.EnsureAsync([Permissions.Attachments_Write], ct);
+
             await using var db = _contexts.CreateDbContext();
             var tenantSlug = await db.Tenants.AsNoTracking()
                 .Where(t => t.Id == _tenant.TenantId)
@@ -55,8 +61,7 @@ namespace Crm.Infrastructure.Services
         {
             await using var db = _contexts.CreateDbContext();
             var entity = await db.Attachments.FirstAsync(a => a.Id == id, ct);
-            await NormalizeBlobRefAsync(db, entity, ct);
-            return await _storage.OpenReadAsync(entity.BlobRef!, ct);
+            return await _storage.OpenReadAsync(entity.BlobRef ?? throw new InvalidOperationException("Attachment storage path is missing."), ct);
         }
 
         public async Task<bool> DeleteAsync(Guid id, CancellationToken ct = default)
@@ -68,14 +73,14 @@ namespace Crm.Infrastructure.Services
                 return false;
             }
 
-            if (!string.IsNullOrEmpty(entity.BlobRef))
-            {
-                await NormalizeBlobRefAsync(db, entity, ct);
-                await _storage.DeleteAsync(entity.BlobRef, ct);
-            }
-
+            // The file goes last: saving may be refused, and then nothing must be lost.
             db.Attachments.Remove(entity);
             await db.SaveChangesAsync(ct);
+            if (!string.IsNullOrEmpty(entity.BlobRef))
+            {
+                await _storage.DeleteAsync(entity.BlobRef, CancellationToken.None);
+            }
+
             return true;
         }
 
@@ -83,25 +88,6 @@ namespace Crm.Infrastructure.Services
         {
             await using var db = _contexts.CreateDbContext();
             return await db.Attachments.AsNoTracking().Where(a => a.RelatedTo == relatedTo && a.RelatedId == relatedId).OrderByDescending(a => a.Id).ToListAsync(ct);
-        }
-
-        private async Task NormalizeBlobRefAsync(CrmDbContext db, Attachment entity, CancellationToken ct)
-        {
-            if (string.IsNullOrWhiteSpace(entity.BlobRef))
-            {
-                throw new InvalidOperationException("Attachment storage path is missing.");
-            }
-
-            if (_storage is not Crm.Infrastructure.Files.LocalFileStorage local)
-            {
-                return;
-            }
-
-            if (local.NormalizeExistingPath(entity.BlobRef, out var relative))
-            {
-                entity.BlobRef = relative;
-                await db.SaveChangesAsync(ct);
-            }
         }
     }
 }
