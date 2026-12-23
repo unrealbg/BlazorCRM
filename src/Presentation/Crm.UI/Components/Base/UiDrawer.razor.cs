@@ -21,6 +21,19 @@ namespace Crm.UI.Components.Base
         [Parameter]
         public RenderFragment? Footer { get; set; }
 
+        private ElementReference _panel;
+        private bool _wasOpen;
+
+        protected override async Task OnAfterRenderAsync(bool firstRender)
+        {
+            var opened = Open && !_wasOpen;
+            _wasOpen = Open;
+            if (opened)
+            {
+                await _panel.FocusAsync();
+            }
+        }
+
         private async Task Close()
         {
             if (OpenChanged.HasDelegate)

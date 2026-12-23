@@ -1,11 +1,13 @@
 @inject NavigationManager Nav
 
-<div class="card p-4">Redirecting to login...</div>
+<p class="meta" role="status">Your session has ended. Opening the sign-in page...</p>
 
 @code {
-    protected override void OnAfterRender(bool firstRender)
+  protected override void OnAfterRender(bool firstRender)
+  {
+    if (firstRender)
     {
-        if (!firstRender) return;
-        Nav.NavigateTo("/login", forceLoad: true);
+      Nav.NavigateTo("/login", forceLoad: true);
     }
+  }
 }

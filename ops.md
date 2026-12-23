@@ -46,7 +46,7 @@ Seed__AdminPassword="<private, 12 characters or more>"
 
 `Seed:AdminPassword` is needed only for the first start; remove it afterwards. For an existing user, every start grants the seed roles and the default tenant again but never changes the password. To demote that user, remove `Seed:AdminEmail` first. The application refuses to start if that account belongs to another tenant.
 
-The update that adds `UserSessions` ends all earlier sign-ins; users sign in once more. Rows of old sessions are kept. Deleting a row ends that sign-in, so rows older than the sign-ins you want to keep can be deleted at any time.
+The update that adds `UserSessions` ends all earlier sign-ins; users sign in once more. The update that binds sign-ins to the membership does the same.
 
 The application refuses to start when:
 
@@ -55,6 +55,25 @@ The application refuses to start when:
 - no trusted proxy is configured (set `ReverseProxy:DirectTls=true` only when Kestrel terminates TLS itself);
 - `ASPNETCORE_FORWARDEDHEADERS_ENABLED` is set, because it trusts forwarded headers from everyone;
 - `ASPNETCORE_ENVIRONMENT=Testing`, which exists only for the in-process test host.
+
+### Before the first public start
+
+- Passwords and keys that were ever published in this repository or its history are burned. Replace them everywhere they were used; deleting the file is not enough.
+- Use a new database, or make sure that it holds no real data, before the public demo is switched on.
+- Run exactly one instance, see [below](#data-on-disk-and-in-memory).
+
+### Public demo
+
+```bash
+Demo__Enabled=true
+Demo__TenantSlug="demo"             # https://demo.crm.example.org
+Tenancy__DefaultTenantSlug="main"   # the private tenant of the administrator
+```
+
+- The two slugs must differ. `demo` is also the default of `Tenancy:DefaultTenantSlug`: on an existing database that uses it, choose another slug for the public demo instead of renaming the tenant.
+- Leave `Seed:DemoData` off. It fills the private tenant with sample records, and the public demo does not need it.
+- The demo sends nothing: there is no e-mail or other outside service behind it.
+- One address can start 10 visits (`RateLimiting:AuthPermitLimit`) and make 300 requests (`RateLimiting:DemoPermitLimit`) per minute. The total number of visitors is not limited, and every open page keeps memory and a connection on the server that also serves the private tenant. If that matters, run the demo as an instance of its own with its own database.
 
 ### Caddy
 
@@ -78,4 +97,15 @@ Caddy terminates TLS and passes on the original host, which selects the tenant:
 
 - Back up the uploads folder together with the database.
 - The Data Protection keys that encrypt cookies are stored unencrypted in the `DataProtectionKeys` table. Treat database backups as secrets.
-- Notifications and rate limits live in the memory of one process. Run a single instance.
+- Notifications, rate limits and the cache live in the memory of one process. Run a single instance.
+
+### Old sign-ins
+
+Sessions of demo visitors are deleted when they expire. Other rows in `UserSessions`, `RefreshTokens` and `AuditEntries` are kept until you delete them:
+
+```sql
+DELETE FROM "RefreshTokens" WHERE "ExpiresAtUtc" < now() - interval '30 days';
+DELETE FROM "UserSessions" WHERE "RevokedAtUtc" < now() - interval '30 days';
+```
+
+These statements never end a sign-in that still works. Rows of sign-ins that simply ran out have no `RevokedAtUtc` and stay; deleting such a row by its age (`CreatedAtUtc`) also signs that user out if the sign-in is still in use.

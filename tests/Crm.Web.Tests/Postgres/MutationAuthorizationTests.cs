@@ -6,10 +6,12 @@ namespace Crm.Web.Tests.Postgres
     using System.Text.Json;
     using System.Text.RegularExpressions;
     using Crm.Application.Common.Behaviors;
+    using Crm.Application.Common.Multitenancy;
     using Crm.Application.Files;
     using Crm.Application.Services;
     using Crm.Domain.Entities;
     using Crm.Domain.Enums;
+    using Crm.Infrastructure.Seeding;
     using Crm.Web.Components;
     using Crm.Web.Components.Pages;
     using Crm.Web.Infrastructure;
@@ -120,6 +122,8 @@ namespace Crm.Web.Tests.Postgres
             ["Tasks: status"] = (c, t) => c.RaiseAsync<Tasks>("ChangeStatus", null, null, t.CopyOfTask(), "Done"),
             ["Tasks: owner"] = (c, t) => c.RaiseAsync<Tasks>("ChangeOwner", null, null, t.CopyOfTask(), t.UserId.ToString()),
             ["QuickCreateModal: company"] = (c, _) => c.RaiseAsync<QuickCreateModal>("Create", null, f => f["Title"] = "Added"),
+            ["QuickCreateModal: contact"] = (c, _) => c.RaiseAsync<QuickCreateModal>("Create", null, f => (f["Type"], f["FirstName"], f["LastName"]) = ("Contact", "Added", "x")),
+            ["QuickCreateModal: deal"] = (c, t) => c.RaiseAsync<QuickCreateModal>("Create", null, f => (f["Type"], f["Title"], f["StageId"]) = ("Deal", "Added", t.Stage.Id)),
             ["MobileQuickAdd: activity"] = (c, _) => c.RaiseAsync<MobileQuickAdd>("SaveActivityAsync", null, f => Set(f["_activity"]!, "Notes", "Added")),
             ["MobileQuickAdd: note"] = (c, _) => c.RaiseAsync<MobileQuickAdd>("SaveNoteAsync", null, f => Set(f["_note"]!, "Notes", "Added")),
             ["MobileQuickAdd: task"] = (c, _) => c.RaiseAsync<MobileQuickAdd>("SaveTaskAsync", null, f => Set(f["_task"]!, "Title", "Added"))
@@ -209,6 +213,45 @@ namespace Crm.Web.Tests.Postgres
             Assert.Empty(wrong);
         }
 
+        // ---- The public demo ----
+
+        /// <summary>Not even a role that the visitor's account got by mistake opens the demo for changes.</summary>
+        [Theory]
+        [InlineData(null)]
+        [InlineData("Admin")]
+        public async Task Demo_Visitor_Cannot_Use_Any_Write(string? extraRole)
+        {
+            async Task ChangeRolesAsync(Func<Microsoft.AspNetCore.Identity.UserManager<Microsoft.AspNetCore.Identity.IdentityUser>, Microsoft.AspNetCore.Identity.IdentityUser, Task> change)
+            {
+                if (extraRole is not null)
+                {
+                    await App.WithUsersAsync("visitor@demo.example", change);
+                }
+            }
+
+            await ChangeRolesAsync((users, user) => users.AddToRoleAsync(user, extraRole!));
+            try
+            {
+                await using var circuit = await TestCircuit.OpenDemoAsync(App);
+
+                Assert.Empty(await AllowedAsync(ServiceWrites, (write, target) => write(circuit.Services, target), tenant: DemoTenant.Id));
+                Assert.Empty(await AllowedAsync(ComponentWrites, (write, target) => write(circuit, target), ShowsAMessage, DemoTenant.Id));
+                Assert.Equal(ComponentWrites.Keys.Count(ShowsAMessage), circuit.Js.Errors.Count);
+                foreach (var (name, write) in ApiWrites)
+                {
+                    var target = await NewTargetAsync(DemoTenant.Id);
+                    var before = await SnapshotAsync();
+                    var response = await write(circuit.Client, target);
+                    Assert.True(response.StatusCode == HttpStatusCode.Forbidden && before == await SnapshotAsync(), $"{name}: {(int)response.StatusCode}");
+                }
+            }
+            finally
+            {
+                await ChangeRolesAsync((users, user) => users.RemoveFromRoleAsync(user, extraRole!));
+                await PublicDemo.RefreshAsync(App.Services, DateTime.UtcNow);
+            }
+        }
+
         // ---- Uploads ----
 
         [Theory]
@@ -284,12 +327,12 @@ namespace Crm.Web.Tests.Postgres
         }
 
         /// <summary>Runs every write on fresh records and returns those that were not refused cleanly.</summary>
-        private async Task<List<string>> AllowedAsync<T>(Dictionary<string, T> writes, Func<T, Target, Task> run, Func<string, bool>? isHandled = null)
+        private async Task<List<string>> AllowedAsync<T>(Dictionary<string, T> writes, Func<T, Target, Task> run, Func<string, bool>? isHandled = null, Guid? tenant = null)
         {
             var allowed = new List<string>();
             foreach (var (name, write) in writes)
             {
-                var target = await NewTargetAsync();
+                var target = await NewTargetAsync(tenant);
                 var before = await SnapshotAsync();
                 var error = await Record.ExceptionAsync(() => run(write, target));
                 if (before != await SnapshotAsync())
@@ -322,9 +365,9 @@ namespace Crm.Web.Tests.Postgres
             return refused;
         }
 
-        private Task<Target> NewTargetAsync() => App.WithDbAsync(async db =>
+        private Task<Target> NewTargetAsync(Guid? tenantId = null) => App.WithDbAsync(async db =>
         {
-            var tenant = data.Alpha.Tenant.Id;
+            var tenant = tenantId ?? data.Alpha.Tenant.Id;
             var pipeline = new Pipeline { Id = Guid.NewGuid(), TenantId = tenant, Name = "Target" };
             var stage = new Stage { Id = Guid.NewGuid(), TenantId = tenant, Name = "First", Order = 1, PipelineId = pipeline.Id };
             var company = new Company { Id = Guid.NewGuid(), TenantId = tenant, Name = "Target" };

@@ -248,6 +248,18 @@ namespace Crm.Infrastructure.Persistence
         }
 
         /// <summary>
+        /// Sessions are bound to the membership record. Rewriting that record to another tenant and back would
+        /// revive them, so a membership can only be removed and granted.
+        /// </summary>
+        private void EnsureMembershipsAreNotRewritten()
+        {
+            if (ChangeTracker.Entries<IdentityUserClaim<string>>().Any(e => e.State == EntityState.Modified && e.Property(c => c.ClaimType).OriginalValue == TenantClaims.TenantId))
+            {
+                throw new InvalidOperationException("A tenant membership cannot be changed. Remove it and add another one.");
+            }
+        }
+
+        /// <summary>
         /// Refuses changes to tenant data unless the current user may make them now, or this context was
         /// created explicitly for the system. A context that cannot check refuses as well.
         /// </summary>
@@ -281,11 +293,13 @@ namespace Crm.Infrastructure.Persistence
                 throw new NotSupportedException("Tenant data must be saved with SaveChangesAsync.");
             }
 
+            EnsureMembershipsAreNotRewritten();
             return base.SaveChanges(acceptAllChangesOnSuccess);
         }
 
         public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
         {
+            EnsureMembershipsAreNotRewritten();
             await AuthorizeAsync(cancellationToken);
             await TenantWriteGuard.EnforceAsync(this, _tenantProvider.CurrentTenantId, cancellationToken);
 

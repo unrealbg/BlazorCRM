@@ -13,6 +13,9 @@ namespace Crm.UI.Components
         [Parameter] 
         public int Count { get; set; }
 
+        [Parameter]
+        public string? Summary { get; set; }
+
         [Parameter] 
         public RenderFragment? ChildContent { get; set; }
 
@@ -26,12 +29,6 @@ namespace Crm.UI.Components
         public EventCallback<DragEventArgs> OnDrop { get; set; }
 
         [Parameter] 
-        public EventCallback<DragEventArgs> OnDragOver { get; set; }
-
-        [Parameter] 
         public EventCallback<DragEventArgs> OnDragEnter { get; set; }
-
-        [Parameter] 
-        public EventCallback<DragEventArgs> OnDragLeave { get; set; }
     }
 }

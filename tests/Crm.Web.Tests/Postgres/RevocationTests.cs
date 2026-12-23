@@ -5,9 +5,11 @@ namespace Crm.Web.Tests.Postgres
     using System.Net.Http.Headers;
     using System.Net.Http.Json;
     using System.Security.Claims;
+    using Crm.Application.Services;
     using Crm.Contracts.Auth;
     using Microsoft.AspNetCore.Identity;
     using Microsoft.EntityFrameworkCore;
+    using Microsoft.Extensions.DependencyInjection;
     using static TwoTenants;
 
     /// <summary>
@@ -128,6 +130,43 @@ namespace Crm.Web.Tests.Postgres
             }
 
             Assert.Null(await RefreshAsync(token));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Membership_That_Is_Granted_Again_Does_Not_Revive_Old_Sign_Ins(bool usedWhileRemoved)
+        {
+            var email = await NewUserAsync();
+            var (_, _, cookies) = await App.SignInAsync("alpha", email);
+            var token = await App.GetTokenAsync("alpha", email);
+            await using var circuit = await TestCircuit.OpenAsync(App, "alpha", email);
+            var membership = new Claim("tenant", data.Alpha.Tenant.Id.ToString());
+
+            await App.WithUsersAsync(email, async (users, user) => Assert.True((await users.RemoveClaimAsync(user, membership)).Succeeded));
+            if (usedWhileRemoved)
+            {
+                Assert.Equal(HttpStatusCode.Unauthorized, (await GetAsync(token)).StatusCode);
+            }
+
+            await App.WithUsersAsync(email, async (users, user) => Assert.True((await users.AddClaimAsync(user, membership)).Succeeded));
+
+            Assert.Equal(HttpStatusCode.Unauthorized, (await GetAsync(token)).StatusCode);
+            Assert.Null(await RefreshAsync(token));
+            Assert.Equal(HttpStatusCode.Unauthorized, (await App.GetWithCookiesAsync("alpha", Companies, cookies)).StatusCode);
+            await Assert.ThrowsAsync<Crm.Application.Common.Behaviors.PermissionDeniedException>(() => circuit.Services.GetRequiredService<ICompanyService>().UpsertAsync(new() { Name = "Revived" }));
+            Assert.Equal(HttpStatusCode.OK, (await GetAsync(await App.GetTokenAsync("alpha", email))).StatusCode); // a new sign-in works
+        }
+
+        [Fact]
+        public async Task Membership_Cannot_Be_Rewritten_To_Another_Tenant_And_Back()
+        {
+            var email = await NewUserAsync();
+
+            await App.WithUsersAsync(email, async (users, user) => await Assert.ThrowsAsync<InvalidOperationException>(()
+                => users.ReplaceClaimAsync(user, new Claim("tenant", data.Alpha.Tenant.Id.ToString()), new Claim("tenant", data.Beta.Tenant.Id.ToString()))));
+
+            Assert.Equal(HttpStatusCode.OK, (await GetAsync(await App.GetTokenAsync("alpha", email))).StatusCode);
         }
 
         [Fact]

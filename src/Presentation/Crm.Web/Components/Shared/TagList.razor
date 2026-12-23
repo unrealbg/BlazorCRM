@@ -1,0 +1,14 @@
+@if (Tags is { Count: > 0 })
+{
+  <span class="actions" style="gap:4px">
+    @foreach (var tag in Tags)
+    {
+      <span class="badge">@tag</span>
+    }
+  </span>
+}
+
+@code {
+  [Parameter, EditorRequired]
+  public IReadOnlyCollection<string>? Tags { get; set; }
+}

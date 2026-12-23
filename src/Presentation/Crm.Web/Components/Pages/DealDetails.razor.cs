@@ -1,19 +1,16 @@
 namespace Crm.Web.Components.Pages
 {
+    using Crm.Application.Common.Multitenancy;
     using Crm.Application.Services;
     using Crm.Domain.Entities;
     using Crm.Domain.Enums;
     using Crm.Infrastructure.Files;
     using Crm.Web.Components;
+    using Crm.Web.Services;
 
     using Microsoft.AspNetCore.Components;
     using Microsoft.AspNetCore.Components.Forms;
     using Microsoft.JSInterop;
-
-    using System;
-    using System.Collections.Generic;
-    using System.Linq;
-    using System.Threading.Tasks;
 
     public partial class DealDetails
     {
@@ -33,17 +30,17 @@ namespace Crm.Web.Components.Pages
         IPipelineService Pipelines { get; set; } = default!;
 
         [Inject]
-        ICompanyService Companies { get; set; } = default!;
+        ITenantUserDirectory UserDirectory { get; set; } = default!;
 
         [Inject]
-        IContactService Contacts { get; set; } = default!;
+        RecordLinks Links { get; set; } = default!;
 
         Deal? _deal;
         bool _loading = true;
         List<Attachment> _attachments = new();
-        string? _stageName;
-        Company? _company;
-        Contact? _contact;
+        List<Stage> _stages = [];
+        IReadOnlyDictionary<Guid, RecordLink> _parties = new Dictionary<Guid, RecordLink>();
+        string _owner = string.Empty;
         Modal _editModal = default!;
         ConfirmModal _confirm = default!;
         Guid _pendingAttachmentId;
@@ -53,27 +50,31 @@ namespace Crm.Web.Components.Pages
             _loading = true;
             try
             {
-                _deal = await Deals.GetByIdAsync(Id);
-                _attachments = (await Attachments.GetForAsync(RelatedToType.Deal, Id)).ToList();
-                var map = await Pipelines.GetStageNameMapAsync();
-                _stageName = map.TryGetValue(_deal.StageId, out var name) ? name : null;
-                if (_deal.CompanyId is Guid cid)
-                {
-                    _company = await Companies.GetByIdAsync(cid);
-                }
-                if (_deal.ContactId is Guid coid)
-                {
-                    _contact = await Contacts.GetByIdAsync(coid);
-                }
-            }
-            catch
-            {
-                _deal = null;
+                await LoadAsync();
             }
             finally
             {
                 _loading = false;
             }
+        }
+
+        private async Task LoadAsync()
+        {
+            try
+            {
+                _deal = await Deals.GetByIdAsync(Id);
+            }
+            catch (KeyNotFoundException)
+            {
+                _deal = null;
+                return;
+            }
+
+            var stage = await Pipelines.GetStageByIdAsync(_deal.StageId);
+            _stages = stage is null ? [] : (await Pipelines.GetStagesAsync(stage.PipelineId)).OrderBy(s => s.Order).ToList();
+            _parties = await Links.FindAsync([_deal.CompanyId, _deal.ContactId]);
+            _owner = _deal.OwnerId is null ? "Unassigned" : (await UserDirectory.GetUsersAsync()).FirstOrDefault(u => u.Id == _deal.OwnerId.ToString())?.DisplayName ?? "Former user";
+            _attachments = (await Attachments.GetForAsync(RelatedToType.Deal, Id)).ToList();
         }
 
         private async Task OnUpload(InputFileChangeEventArgs e)
@@ -125,26 +126,7 @@ namespace Crm.Web.Components.Pages
 
             await Deals.UpsertAsync(_deal);
             _editModal.Hide();
-        }
-
-        static string FormatSize(long size)
-        {
-            if (size < 1024)
-            {
-                return $"{size} B";
-            }
-
-            if (size < 1024 * 1024)
-            {
-                return $"{size / 1024d:0.#} KB";
-            }
-
-            if (size < 1024 * 1024 * 1024)
-            {
-                return $"{size / (1024d * 1024d):0.#} MB";
-            }
-
-            return $"{size / (1024d * 1024d * 1024d):0.#} GB";
+            await LoadAsync();
         }
     }
 }

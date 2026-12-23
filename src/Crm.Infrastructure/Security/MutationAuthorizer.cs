@@ -36,6 +36,12 @@ namespace Crm.Infrastructure.Security
             var current = await scope.ServiceProvider.GetRequiredService<UserSessionService>().ValidateAsync(user, ct)
                 ?? throw new PermissionDeniedException(requested, isAuthenticated: false);
 
+            if (tenantId == DemoTenant.Id)
+            {
+                // Whatever roles an account gets there by mistake, the public demo stays as it was seeded.
+                throw new PermissionDeniedException(requested, isAuthenticated: true);
+            }
+
             foreach (var permission in permissions)
             {
                 if (string.IsNullOrWhiteSpace(permission) || !_evaluator.HasPermission(current, permission))

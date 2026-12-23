@@ -10,6 +10,9 @@ namespace Crm.Application.Common.Multitenancy
         public const string TenantSlug = "tenant_slug";
         public const string TenantName = "tenant_name";
 
+        /// <summary>Optional name of a user, shown instead of the email address.</summary>
+        public const string DisplayName = "display_name";
+
         public static bool IsTenantClaim(string type) => type is TenantId or TenantSlug or TenantName;
 
         /// <summary>

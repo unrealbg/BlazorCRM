@@ -51,6 +51,7 @@ namespace Crm.Web.Tests.Postgres
     public sealed class PostgresApp : WebApplicationFactory<Program>
     {
         public const string BaseDomain = "crm.test";
+        public const string DemoSlug = "showcase";
         public const string AdminPassword = "Synthetic-Admin-1!";
 
         private readonly Dictionary<string, string?> _settings;
@@ -72,6 +73,7 @@ namespace Crm.Web.Tests.Postgres
                 ["ReverseProxy:KnownProxies:0"] = "10.0.0.2",
                 ["RateLimiting:AuthPermitLimit"] = "10000",
                 ["RateLimiting:ApiPermitLimit"] = "10000",
+                ["RateLimiting:DemoPermitLimit"] = "10000",
                 ["Serilog:WriteTo:1:Name"] = "Console"
             };
 
@@ -112,29 +114,30 @@ namespace Crm.Web.Tests.Postgres
         }
 
         /// <summary>Signs in through the login form and returns the client and its raw session cookies.</summary>
-        public async Task<(HttpClient Client, HttpResponseMessage Response, string Cookies)> SignInAsync(string tenant, string email)
+        public Task<(HttpClient Client, HttpResponseMessage Response, string Cookies)> SignInAsync(string tenant, string email)
+            => EnterAsync(Anonymous(tenant), "/login", "/auth/login", new() { ["Email"] = email, ["Password"] = AdminPassword });
+
+        /// <summary>Enters the public demo with the button of its landing page.</summary>
+        public Task<(HttpClient Client, HttpResponseMessage Response, string Cookies)> TryDemoAsync()
+            => EnterAsync(Anonymous(DemoSlug), "/welcome", "/auth/demo", []);
+
+        private static async Task<(HttpClient Client, HttpResponseMessage Response, string Cookies)> EnterAsync(HttpClient client, string page, string action, Dictionary<string, string> form)
         {
-            var client = Anonymous(tenant);
-            var html = await client.GetStringAsync("/login");
-            var antiforgery = Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value;
-            var response = await client.PostAsync("/auth/login", new FormUrlEncodedContent(new Dictionary<string, string>
-            {
-                ["__RequestVerificationToken"] = antiforgery,
-                ["Email"] = email,
-                ["Password"] = AdminPassword
-            }));
+            var html = await client.GetStringAsync(page);
+            form["__RequestVerificationToken"] = Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value;
+            var response = await client.PostAsync(action, new FormUrlEncodedContent(form));
             Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
             Assert.Equal("/", response.Headers.Location?.OriginalString);
             return (client, response, string.Join("; ", response.Headers.GetValues("Set-Cookie").Select(c => c.Split(';')[0])));
         }
 
         /// <summary>Signs out through the form, as the browser that owns <paramref name="client"/>.</summary>
-        public static async Task SignOutAsync(HttpClient client)
+        public static async Task SignOutAsync(HttpClient client, string landsOn = "/login")
         {
             var html = await client.GetStringAsync("/logout");
             var antiforgery = Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value;
             var response = await client.PostAsync("/auth/logout", new FormUrlEncodedContent(new Dictionary<string, string> { ["__RequestVerificationToken"] = antiforgery }));
-            Assert.Equal("/login", response.Headers.Location?.OriginalString);
+            Assert.Equal(landsOn, response.Headers.Location?.OriginalString);
         }
 
         /// <summary>Sends a request with exactly these cookies, like another tab or a copy of the cookie.</summary>

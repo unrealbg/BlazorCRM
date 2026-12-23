@@ -1,71 +1,76 @@
 @page "/tasks/{Id:guid}"
-@using Crm.Application.Services
-@using Crm.Domain.Entities
-@using Crm.Domain.Enums
 @using TaskStatusDomain = Crm.Domain.Enums.TaskStatus
-@using Microsoft.AspNetCore.Components.Forms
 
-<h1 class="text-2xl font-semibold mb-4">Task details</h1>
+<PageTitle>@(_task?.Title ?? "Task") - BlazorCRM</PageTitle>
 
-<div class="card p-4">
-  @if (_loading)
-  {
-    <div>Loading...</div>
-  }
-  else if (_task is null)
-  {
-    <div class="text-slate-500">Not found</div>
-  }
-  else
-  {
-    <div class="space-y-2">
-      <div class="flex items-center justify-between">
-        <div class="text-xl font-semibold">@_task.Title</div>
-        <AuthorizeView Policy="@Permissions.Tasks_Write">
-          <button class="btn btn-muted" @onclick="() => _editModal.Show()">Edit</button>
-        </AuthorizeView>
-      </div>
-      @if (_task.DueAt is not null)
-      {
-        <div class="text-slate-500">Due: @_task.DueAt.Value.ToLocalTime().ToString("g")</div>
-      }
-      <div class="text-slate-500">Priority: @_task.Priority</div>
-      <div class="text-slate-500">Status: @_task.Status</div>
+<a class="back" href="/tasks">All tasks</a>
+@if (_loading || _task is null)
+{
+  <RecordMissing IsLoading="_loading" Kind="task" ListHref="/tasks" />
+}
+else
+{
+  <div class="page-head">
+    <h1>@_task.Title</h1>
+    <AuthorizeView Policy="@Permissions.Tasks_Write">
+      <button type="button" class="btn" @onclick="() => _editModal.Show()">Edit</button>
+    </AuthorizeView>
+  </div>
+
+  <section class="card" aria-label="Details">
+    <div class="card-body">
+      <dl class="facts">
+        <div><dt>Status</dt><dd>@TaskText.Status(_task.Status)</dd></div>
+        <div><dt>Priority</dt><dd>@_task.Priority</dd></div>
+        <div><dt>Due</dt><dd>@if (_task.DueAt is null) { @("Not set") } else { <DueBadge DueAt="_task.DueAt" IsDone="@(_task.Status is TaskStatusDomain.Done or TaskStatusDomain.Canceled)" /> }</dd></div>
+        <div><dt>Owner</dt><dd>@_owner</dd></div>
+        @if (_related is not null)
+        {
+          <div><dt>@_task.RelatedTo</dt><dd><a class="text-link" href="@_related.Href">@_related.Title</a></dd></div>
+        }
+      </dl>
     </div>
-  }
-</div>
+  </section>
+}
 
-<AuthorizeView Policy="@Permissions.Tasks_Write">
-<Modal @ref="_editModal" Title="Edit task">
-  @if (_task is not null)
-  {
-    <EditForm Model="_task" Context="_" OnValidSubmit="SaveAsync">
-      <DataAnnotationsValidator />
-      <div class="space-y-2">
-        <input class="input" @bind="_task.Title" />
-        <div class="grid grid-cols-3 gap-2">
-          <input class="input" type="datetime-local" @bind-value="_dueLocal" @bind-value:event="oninput" />
-          <select class="select" @bind="_task.Priority">
-            @foreach (var p in Enum.GetValues<TaskPriority>())
-            {
-              <option value="@p.ToString()">@p</option>
-            }
-          </select>
-          <select class="select" @bind="_status">
-            @foreach (var s in Enum.GetValues<TaskStatusDomain>())
-            {
-              <option value="@s.ToString()">@s</option>
-            }
-          </select>
+<AuthorizeView Policy="@Permissions.Tasks_Write" Context="write">
+  <Modal @ref="_editModal" Title="Edit task" OnCancel="LoadAsync">
+    @if (_task is not null)
+    {
+      <EditForm Model="_task" OnValidSubmit="SaveAsync" class="form">
+        <div class="field">
+          <label for="task-title">Title</label>
+          <input id="task-title" class="input" required maxlength="200" @bind="_task.Title" />
         </div>
-        <div class="flex justify-end gap-2">
-          <button type="button" class="btn btn-muted" @onclick="() => _editModal.Hide()">Cancel</button>
-          <button class="btn btn-primary">Save</button>
+        <div class="field">
+          <label for="task-due">Due</label>
+          <input id="task-due" class="input" type="datetime-local" @bind="_dueLocal" />
         </div>
-      </div>
-    </EditForm>
-  }
-</Modal>
+        <div class="field-row">
+          <div class="field">
+            <label for="task-priority">Priority</label>
+            <select id="task-priority" class="select" @bind="_task.Priority">
+              @foreach (var p in Enum.GetValues<TaskPriority>())
+              {
+                <option value="@p.ToString()">@p</option>
+              }
+            </select>
+          </div>
+          <div class="field">
+            <label for="task-status">Status</label>
+            <select id="task-status" class="select" @bind="_status">
+              @foreach (var s in Enum.GetValues<TaskStatusDomain>())
+              {
+                <option value="@s.ToString()">@TaskText.Status(s)</option>
+              }
+            </select>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn" @onclick="() => _editModal.Cancel()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </EditForm>
+    }
+  </Modal>
 </AuthorizeView>
-
-

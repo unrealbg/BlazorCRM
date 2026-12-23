@@ -27,12 +27,11 @@ namespace Crm.Infrastructure.Services
             IQueryable<Contact> q = db.Contacts.AsNoTracking();
             if (!string.IsNullOrWhiteSpace(request.Search))
             {
-                var s = request.Search.Trim();
+                var s = request.Search.Trim().ToLowerInvariant();
                 q = q.Where(c =>
-                    EF.Functions.Like(c.FirstName, $"%{s}%") ||
-                    EF.Functions.Like(c.LastName, $"%{s}%") ||
-                    (c.Email != null && EF.Functions.Like(c.Email, $"%{s}%")) ||
-                    (c.Phone != null && EF.Functions.Like(c.Phone, $"%{s}%"))
+                    (c.FirstName + " " + c.LastName).ToLower().Contains(s) ||
+                    (c.Email != null && c.Email.ToLower().Contains(s)) ||
+                    (c.Phone != null && c.Phone.ToLower().Contains(s))
                 );
             }
 

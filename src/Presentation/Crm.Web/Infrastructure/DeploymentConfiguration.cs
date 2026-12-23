@@ -3,6 +3,7 @@ namespace Crm.Web.Infrastructure
     using System.Net;
     using System.Reflection;
     using System.Text;
+    using Crm.Application.Common.Multitenancy;
     using Crm.Infrastructure.Files;
     using Crm.Infrastructure.Identity;
     using Microsoft.AspNetCore.HttpOverrides;
@@ -110,6 +111,12 @@ namespace Crm.Web.Infrastructure
             if (configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() is { } origins && origins.Any(o => o.Contains('*')))
             {
                 errors.Add("Cors:AllowedOrigins must not contain wildcards.");
+            }
+
+            if (configuration.GetValue<bool>("Demo:Enabled")
+                && string.Equals((configuration["Demo:TenantSlug"] ?? new DemoOptions().TenantSlug).Trim(), configuration["Tenancy:DefaultTenantSlug"]?.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                errors.Add("Demo:TenantSlug must differ from Tenancy:DefaultTenantSlug, the tenant of the administrator.");
             }
 
             CheckReverseProxy(configuration, errors);

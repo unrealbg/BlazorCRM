@@ -9,7 +9,7 @@ namespace Crm.Web.Tests.Postgres
 
     /// <summary>
     /// Two tenants with synthetic data in one database. alice (Admin) and amy (User) belong to alpha,
-    /// bob (Admin) belongs to beta.
+    /// bob (Admin) belongs to beta. The public demo is switched on.
     /// </summary>
     public sealed class TwoTenants : IAsyncLifetime
     {
@@ -28,7 +28,7 @@ namespace Crm.Web.Tests.Postgres
         public async Task InitializeAsync()
         {
             await Server.InitializeAsync();
-            App = new PostgresApp(await Server.NewDatabaseAsync());
+            App = new PostgresApp(await Server.NewDatabaseAsync(), new() { ["Demo:Enabled"] = "true" });
             await using var scope = App.Services.CreateAsyncScope();
             await using var db = scope.ServiceProvider.SystemDb();
             var alpha = await db.Tenants.SingleAsync(t => t.Slug == "alpha");

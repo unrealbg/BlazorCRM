@@ -26,6 +26,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.IdentityModel.Tokens;
+using System.Globalization;
 using System.Text;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -37,6 +38,7 @@ using Crm.Contracts.Search;
 using MediatR;
 using Crm.Application.Companies;
 using Crm.Application.Contacts;
+using Crm.Application.Dashboard;
 using Crm.Application.Deals;
 using Crm.Application.Activities;
 using Crm.Application.Tasks;
@@ -59,6 +61,9 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Crm.Domain.Entities;
+
+// The interface is in English: amounts and dates must not depend on the language of the server.
+CultureInfo.DefaultThreadCurrentCulture = CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.GetCultureInfo("en-US");
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -109,6 +114,7 @@ builder.Services.AddScoped<IMutationAuthorizer, MutationAuthorizer>();
 // Tenant provider
 builder.Services.AddHttpContextAccessor();
 builder.Services.Configure<TenantOptions>(builder.Configuration.GetSection("Tenancy"));
+builder.Services.Configure<DemoOptions>(builder.Configuration.GetSection(DemoOptions.Section));
 builder.Services.Configure<AttachmentStorageOptions>(builder.Configuration.GetSection("Attachments"));
 builder.Services.AddScoped<ITenantResolver, SubdomainTenantResolver>();
 builder.Services.AddScoped<ITenantContextAccessor, TenantContextAccessor>();
@@ -175,6 +181,12 @@ else
             .WithIdentity("RemindersSweep-trigger")
             .StartNow()
             .WithSimpleSchedule(x => x.WithIntervalInMinutes(5).RepeatForever()));
+
+        var demoKey = new JobKey("DemoRefresh");
+        q.AddJob<DemoRefreshJob>(opts => opts.WithIdentity(demoKey));
+        q.AddTrigger(t => t.ForJob(demoKey)
+            .WithIdentity("DemoRefresh-trigger")
+            .WithCronSchedule("0 5 0 * * ?", x => x.InTimeZone(TimeZoneInfo.Utc)));
     });
     builder.Services.AddQuartzHostedService(opt => { opt.WaitForJobsToComplete = true; });
 }
@@ -255,10 +267,16 @@ builder.Services.AddAuthentication(options =>
     // The framework's own handlers already do this for endpoints it recognizes as APIs, such as SignalR hubs.
     var redirectToLogin = o.Events.OnRedirectToLogin;
     var redirectToAccessDenied = o.Events.OnRedirectToAccessDenied;
-    o.Events.OnRedirectToLogin = ctx => IsApi(ctx) ? Status(ctx, StatusCodes.Status401Unauthorized) : redirectToLogin(ctx);
+    o.Events.OnRedirectToLogin = ctx => IsApi(ctx) ? Status(ctx, StatusCodes.Status401Unauthorized) : ctx.HttpContext.IsPublicDemo() ? ToLanding(ctx) : redirectToLogin(ctx);
     o.Events.OnRedirectToAccessDenied = ctx => IsApi(ctx) ? Status(ctx, StatusCodes.Status403Forbidden) : redirectToAccessDenied(ctx);
 
     static bool IsApi(RedirectContext<CookieAuthenticationOptions> ctx) => ctx.Request.Path.StartsWithSegments("/api");
+
+    static Task ToLanding(RedirectContext<CookieAuthenticationOptions> ctx)
+    {
+        ctx.Response.Redirect("/welcome");
+        return Task.CompletedTask;
+    }
 
     static Task Status(RedirectContext<CookieAuthenticationOptions> ctx, int status)
     {
@@ -309,10 +327,20 @@ builder.Services.AddRateLimiter(o =>
             await response.WriteAsync("Too many requests. Please wait a minute and try again.", ct);
         }
     };
-    o.AddPolicy("api", ctx => PerMinute(ctx, ctx.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? ClientAddress(ctx), "RateLimiting:ApiPermitLimit", 60));
+    // Visitors of the public demo share one account, so they are told apart by address.
+    o.AddPolicy("api", ctx => PerMinute(
+        ctx,
+        ctx.User.GetActiveTenantId() != DemoTenant.Id && ctx.User.FindFirstValue(ClaimTypes.NameIdentifier) is { } userId ? userId : ClientAddress(ctx),
+        "RateLimiting:ApiPermitLimit",
+        60));
 
     // Sign-in and token refresh are limited by client address: account lockout alone does not stop password spraying.
     o.AddPolicy("auth", ctx => PerMinute(ctx, ClientAddress(ctx), "RateLimiting:AuthPermitLimit", 10));
+
+    // Anyone may open the public demo, and it shares this process with the private tenants.
+    o.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx => ctx.IsPublicDemo()
+        ? PerMinute(ctx, ClientAddress(ctx), "RateLimiting:DemoPermitLimit", 300)
+        : RateLimitPartition.GetNoLimiter(string.Empty));
 
     static string ClientAddress(HttpContext ctx)
     {
@@ -362,6 +390,7 @@ builder.Services.AddScoped<IDealService, EfDealService>();
 builder.Services.AddScoped<IActivityService, EfActivityService>();
 builder.Services.AddScoped<ITaskService, EfTaskService>();
 builder.Services.AddScoped<IPipelineService, EfPipelineService>();
+builder.Services.AddScoped<IDashboardService, EfDashboardService>();
 builder.Services.AddSingleton<INotificationService, InMemoryNotificationService>();
 
 // Token service
@@ -375,6 +404,7 @@ builder.Services.AddScoped<Crm.Web.Services.NotificationsService>();
 builder.Services.AddHttpClient();
 builder.Services.AddScoped<Crm.Web.Services.ThemeState>();
 builder.Services.AddScoped<Crm.Web.Services.MobileNavState>();
+builder.Services.AddScoped<Crm.Web.Services.RecordLinks>();
 
 var app = builder.Build();
 
@@ -557,8 +587,7 @@ app.Use(async (ctx, next) =>
     ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
     // CSP tightened: no inline scripts. Static assets are external files.
     // In Development allow localhost http/ws for dev tooling.
-    var imgSrc = "'self' data: blob: https://i.pravatar.cc";
-    var csp = $"default-src 'self'; img-src {imgSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; script-src 'self'; connect-src 'self' https: wss:; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+    var csp = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
     if (ctx.RequestServices.GetRequiredService<IHostEnvironment>().IsDevelopment())
     {
         csp = csp.Replace("connect-src 'self'", "connect-src 'self' http://localhost:* ws://localhost:*");
@@ -613,6 +642,16 @@ app.Use(async (ctx, next) =>
         if (demoDataEnabled)
         {
             await DemoDataSeeder.SeedAsync(scope.ServiceProvider);
+        }
+
+        if (app.Services.GetRequiredService<IOptions<DemoOptions>>().Value.Enabled)
+        {
+            await PublicDemo.RefreshAsync(app.Services, DateTime.UtcNow);
+        }
+        else
+        {
+            // Switching the demo off also ends the visits that are still open.
+            await PublicDemo.EndSessionsAsync(db, DateTime.UtcNow);
         }
 
         // Keeping post-build ensure as no-op if already created
@@ -725,27 +764,39 @@ app.MapPost("/auth/login", async (HttpContext ctx, IAntiforgery antiforgery, Use
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     }
 
-    if (UserSessionService.GetSessionId(ctx.User) is Guid replaced)
-    {
-        // The new cookie replaces this session, so a later sign-out could no longer reach it.
-        await sessions.RevokeAsync(replaced, ctx.Connection.RemoteIpAddress?.ToString());
-    }
-
-    var claims = new List<Claim>
-    {
-        new(TenantClaims.TenantId, tenantContext.TenantId.ToString()),
-        new(TenantClaims.TenantSlug, tenantContext.TenantSlug),
-        new(UserSessionService.SessionClaim, (await sessions.StartAsync(user, tenantContext.TenantId, ctx.RequestAborted)).ToString())
-    };
-
-    if (!string.IsNullOrWhiteSpace(tenantContext.TenantName))
-    {
-        claims.Add(new(TenantClaims.TenantName, tenantContext.TenantName));
-    }
-
-    await signIn.SignInWithClaimsAsync(user, new AuthenticationProperties { IsPersistent = remember }, claims);
+    await StartWebSessionAsync(ctx, user, tenantContext, new AuthenticationProperties { IsPersistent = remember }, signIn, sessions);
     return Results.Redirect("/");
 }).AllowAnonymous().RequireRateLimiting("auth"); // Form posts include antiforgery token from the page
+
+// Entry to the public demo: a session of its own for every visitor, without a password and only on the demo host
+app.MapPost("/auth/demo", async (HttpContext ctx, IAntiforgery antiforgery, UserManager<IdentityUser> users, SignInManager<IdentityUser> signIn, ITenantContextAccessor tenantContextAccessor, UserSessionService sessions, CrmDbContext db) =>
+{
+    if (!ctx.IsPublicDemo() || tenantContextAccessor.Current is not { } tenantContext)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        await antiforgery.ValidateRequestAsync(ctx);
+    }
+    catch (AntiforgeryValidationException)
+    {
+        return Results.BadRequest("Invalid request. Please refresh the page and try again.");
+    }
+
+    if (await users.FindByIdAsync(DemoTenant.VisitorId.ToString()) is not { } visitor)
+    {
+        return Results.NotFound();
+    }
+
+    // Visitors rarely sign out, so their sessions are removed as soon as the cookies have expired.
+    var now = DateTimeOffset.UtcNow;
+    await PublicDemo.EndSessionsAsync(db, now.UtcDateTime - DemoTenant.SessionLifetime, ctx.RequestAborted);
+    var properties = new AuthenticationProperties { IsPersistent = false, AllowRefresh = false, ExpiresUtc = now + DemoTenant.SessionLifetime };
+    await StartWebSessionAsync(ctx, visitor, tenantContext, properties, signIn, sessions);
+    return Results.Redirect("/");
+}).AllowAnonymous().RequireRateLimiting("auth");
 
 // Logout (HTML form) endpoint — cookie sign-out
 app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, SignInManager<IdentityUser> signIn, UserSessionService sessions) =>
@@ -766,7 +817,7 @@ app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, Si
     }
 
     await signIn.SignOutAsync();
-    return Results.Redirect("/login");
+    return Results.Redirect(ctx.IsPublicDemo() ? "/welcome" : "/login");
 }).AllowAnonymous();
 
 // Login endpoint (JWT for API clients)
@@ -932,7 +983,7 @@ api.MapGet("/search", async (
     }
 
     const int maxPerGroup = 8;
-    var pattern = $"{query}%";
+    var pattern = $"%{query}%";
     var isNpgsql = db.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true;
 
     IQueryable<Company> companyQuery = db.Companies.AsNoTracking().Where(c => c.TenantId == tenantId);
@@ -947,8 +998,7 @@ api.MapGet("/search", async (
             || (c.Address != null && EF.Functions.ILike(c.Address, pattern)));
 
         contactQuery = contactQuery.Where(c =>
-            EF.Functions.ILike(c.FirstName, pattern)
-            || EF.Functions.ILike(c.LastName, pattern)
+            EF.Functions.ILike(c.FirstName + " " + c.LastName, pattern)
             || (c.Email != null && EF.Functions.ILike(c.Email, pattern))
             || (c.Phone != null && EF.Functions.ILike(c.Phone, pattern)));
 
@@ -964,8 +1014,7 @@ api.MapGet("/search", async (
             || (c.Address != null && EF.Functions.Like(c.Address, pattern)));
 
         contactQuery = contactQuery.Where(c =>
-            EF.Functions.Like(c.FirstName, pattern)
-            || EF.Functions.Like(c.LastName, pattern)
+            EF.Functions.Like(c.FirstName + " " + c.LastName, pattern)
             || (c.Email != null && EF.Functions.Like(c.Email, pattern))
             || (c.Phone != null && EF.Functions.Like(c.Phone, pattern)));
 
@@ -989,7 +1038,7 @@ api.MapGet("/search", async (
     var deals = await dealQuery
         .OrderBy(d => d.Title)
         .Take(maxPerGroup)
-        .Select(d => new SearchResultDto("deal", d.Id, d.Title, d.Amount > 0 ? $"{d.Amount:C0} {d.Currency}" : d.Currency, 1d, $"/deals/{d.Id}"))
+        .Select(d => new SearchResultDto("deal", d.Id, d.Title, Crm.UI.Components.Money.Format(d.Amount, d.Currency), 1d, $"/deals/{d.Id}"))
         .ToListAsync(ct);
 
     var grouped = new SearchGroupResultDto(companies, contacts, deals);
@@ -1117,6 +1166,29 @@ void ConfigureCookie(CookieBuilder cookie, string name)
 
 static bool IsHealthProbe(HttpContext ctx)
     => ctx.Request.Path.StartsWithSegments("/health") || ctx.Request.Path.StartsWithSegments("/api/health");
+
+static async Task StartWebSessionAsync(HttpContext ctx, IdentityUser user, TenantContext tenant, AuthenticationProperties properties, SignInManager<IdentityUser> signIn, UserSessionService sessions)
+{
+    if (UserSessionService.GetSessionId(ctx.User) is Guid replaced)
+    {
+        // The new cookie replaces this session, so a later sign-out could no longer reach it.
+        await sessions.RevokeAsync(replaced, ctx.Connection.RemoteIpAddress?.ToString());
+    }
+
+    var claims = new List<Claim>
+    {
+        new(TenantClaims.TenantId, tenant.TenantId.ToString()),
+        new(TenantClaims.TenantSlug, tenant.TenantSlug),
+        new(UserSessionService.SessionClaim, (await sessions.StartAsync(user, tenant.TenantId, ctx.RequestAborted)).ToString())
+    };
+
+    if (!string.IsNullOrWhiteSpace(tenant.TenantName))
+    {
+        claims.Add(new(TenantClaims.TenantName, tenant.TenantName));
+    }
+
+    await signIn.SignInWithClaimsAsync(user, properties, claims);
+}
 
 static async Task<IdentityUser?> CheckCredentialsAsync(UserManager<IdentityUser> users, SignInManager<IdentityUser> signIn, string? userName, string? password)
 {

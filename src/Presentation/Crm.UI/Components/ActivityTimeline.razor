@@ -1,43 +1,49 @@
-@using Microsoft.AspNetCore.Components
-
 @if (Items?.Any() == true)
 {
-    <ul class="space-y-2">
+    <ul class="timeline">
         @foreach (var item in Items!)
         {
-            if (ItemTemplate is not null)
-            {
-                @ItemTemplate(item)
-            }
-            else
-            {
-                <li class="flex items-start gap-3 p-3 rounded-xl hover:bg-white/60 dark:hover:bg-slate-800/40">
-                    <span class="shrink-0 inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/70 dark:bg-slate-800/60 border border-white/40 dark:border-white/10">@item.Icon</span>
-                    <div class="min-w-0">
-                        <div class="font-medium truncate">@item.Title</div>
-                        @if (!string.IsNullOrWhiteSpace(item.Subtitle) || !string.IsNullOrWhiteSpace(item.LinkHref))
-                        {
-                            <div class="text-sm text-slate-500 dark:text-slate-400 truncate">
-                                @item.Subtitle
-                                @if (!string.IsNullOrWhiteSpace(item.LinkHref))
-                                {
-                                    <a class="link ml-2" href="@item.LinkHref">@(item.LinkLabel ?? "Open")</a>
-                                }
-                            </div>
-                        }
+            <li @key="@(item.Id ?? (object)item)" class="timeline-item">
+                <span class="timeline-icon" title="@item.Icon"><Icon Name="@item.Icon" /><span class="sr-only">@item.Icon</span></span>
+                <div class="timeline-body">
+                    <div class="timeline-title">@item.Title</div>
+                    <div class="meta">
                         @if (item.WhenUtc is not null)
                         {
-                            <div class="text-xs text-slate-400">@item.WhenUtc.Value.ToLocalTime().ToString("g") @if(!string.IsNullOrWhiteSpace(item.Status)){<span class="ml-2 chip">@item.Status</span>}</div>
+                            <span>@item.WhenUtc.Value.ToLocalTime().ToString("MMM d, h:mm tt")</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(item.Status))
+                        {
+                            <span class="badge @StatusClass(item.Status)">@item.Status</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(item.Subtitle))
+                        {
+                            <span>@item.Subtitle</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(item.LinkHref))
+                        {
+                            <a class="text-link" href="@item.LinkHref">@(item.LinkLabel ?? "Open")</a>
                         }
                     </div>
-                </li>
-            }
+                </div>
+                @if (Actions is not null)
+                {
+                    @Actions(item)
+                }
+            </li>
         }
     </ul>
 }
 else
 {
-    <div class="text-muted">No activities</div>
+    <UiEmptyState Title="No activities" Description="Calls, meetings, emails and notes appear here." />
 }
 
-
+@code {
+    private static string StatusClass(string status) => status switch
+    {
+        "Completed" => "badge-good",
+        "Canceled" => "badge-muted",
+        _ => string.Empty
+    };
+}

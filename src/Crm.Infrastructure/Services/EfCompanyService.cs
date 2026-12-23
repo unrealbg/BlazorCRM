@@ -25,11 +25,11 @@ namespace Crm.Infrastructure.Services
             IQueryable<Company> q = db.Companies.AsNoTracking();
             if (!string.IsNullOrWhiteSpace(request.Search))
             {
-                var s = request.Search.Trim();
+                var s = request.Search.Trim().ToLowerInvariant();
                 q = q.Where(c =>
-                    EF.Functions.Like(c.Name, $"%{s}%") ||
-                    (c.Industry != null && EF.Functions.Like(c.Industry, $"%{s}%")) ||
-                    (c.Address != null && EF.Functions.Like(c.Address, $"%{s}%"))
+                    c.Name.ToLower().Contains(s) ||
+                    (c.Industry != null && c.Industry.ToLower().Contains(s)) ||
+                    (c.Address != null && c.Address.ToLower().Contains(s))
                 );
             }
 
@@ -58,7 +58,7 @@ namespace Crm.Infrastructure.Services
             var items = await ordered
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
-                .Select(c => new Crm.Application.Companies.Queries.CompanyListItem(c.Id, c.Name, c.Industry))
+                .Select(c => new Crm.Application.Companies.Queries.CompanyListItem(c.Id, c.Name, c.Industry, c.Address))
                 .ToListAsync(ct);
 
             return new PagedResult<Crm.Application.Companies.Queries.CompanyListItem>(items, total, page, pageSize);
@@ -70,11 +70,11 @@ namespace Crm.Infrastructure.Services
             IQueryable<Company> q = db.Companies.AsNoTracking();
             if (!string.IsNullOrWhiteSpace(search))
             {
-                var s = search.Trim();
+                var s = search.Trim().ToLowerInvariant();
                 q = q.Where(c =>
-                    EF.Functions.Like(c.Name, $"%{s}%") ||
-                    (c.Industry != null && EF.Functions.Like(c.Industry, $"%{s}%")) ||
-                    (c.Address != null && EF.Functions.Like(c.Address, $"%{s}%"))
+                    c.Name.ToLower().Contains(s) ||
+                    (c.Industry != null && c.Industry.ToLower().Contains(s)) ||
+                    (c.Address != null && c.Address.ToLower().Contains(s))
                 );
             }
 

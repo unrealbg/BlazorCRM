@@ -45,12 +45,14 @@ namespace Crm.Infrastructure.Identity
 
         public async Task<Guid> StartAsync(IdentityUser user, Guid tenantId, CancellationToken ct = default)
         {
+            var membershipId = await _membership.GetMembershipIdAsync(user.Id, tenantId, ct)
+                ?? throw new InvalidOperationException("Only a member of the tenant can sign in to it.");
             var session = new UserSession
             {
                 Id = Guid.NewGuid(),
                 UserId = user.Id,
                 TenantId = tenantId,
-                SecurityStampHash = HashStamp(user),
+                SecurityStampHash = Hash(user, membershipId),
                 CreatedAtUtc = DateTime.UtcNow
             };
             _db.UserSessions.Add(session);
@@ -64,10 +66,11 @@ namespace Crm.Infrastructure.Identity
             var session = await _db.UserSessions.AsNoTracking()
                 .FirstOrDefaultAsync(s => s.Id == sessionId && s.UserId == userId && s.TenantId == tenantId && s.RevokedAtUtc == null, ct);
             if (session is null
+                || (tenantId == DemoTenant.Id && session.CreatedAtUtc < DateTime.UtcNow - DemoTenant.SessionLifetime)
                 || await _users.FindByIdAsync(userId) is not { } user
-                || session.SecurityStampHash != HashStamp(user)
                 || IsBlocked(user)
-                || !await _membership.IsMemberAsync(userId, tenantId, ct))
+                || await _membership.GetMembershipIdAsync(userId, tenantId, ct) is not { } membershipId
+                || session.SecurityStampHash != Hash(user, membershipId))
             {
                 return null;
             }
@@ -78,9 +81,10 @@ namespace Crm.Infrastructure.Identity
         /// <summary>Returns the principal with its current roles and claims, or null when the session is no longer valid.</summary>
         public async Task<ClaimsPrincipal?> ValidateAsync(ClaimsPrincipal? principal, CancellationToken ct = default)
         {
-            if (principal.GetActiveTenantId() is not Guid tenantId
+            if (principal is null
+                || principal.GetActiveTenantId() is not Guid tenantId
                 || GetSessionId(principal) is not Guid sessionId
-                || principal!.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } userId
+                || principal.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } userId
                 || await GetActiveUserAsync(sessionId, userId, tenantId, ct) is not { } user)
             {
                 return null;
@@ -119,6 +123,6 @@ namespace Crm.Infrastructure.Identity
         private bool IsBlocked(IdentityUser user)
             => user.LockoutEnabled && user.LockoutEnd > DateTimeOffset.UtcNow + _users.Options.Lockout.DefaultLockoutTimeSpan;
 
-        private static string HashStamp(IdentityUser user) => JwtTokenService.HashRefresh(user.SecurityStamp ?? string.Empty);
+        private static string Hash(IdentityUser user, string membershipId) => JwtTokenService.HashRefresh($"{user.SecurityStamp}:{membershipId}");
     }
 }

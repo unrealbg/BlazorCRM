@@ -11,6 +11,6 @@ namespace Crm.UI.Components
 
 
         [Parameter] 
-        public RenderFragment<ActivityTimelineItem>? ItemTemplate { get; set; }
+        public RenderFragment<ActivityTimelineItem>? Actions { get; set; }
     }
 }

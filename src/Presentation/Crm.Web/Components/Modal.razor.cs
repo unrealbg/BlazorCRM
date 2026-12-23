@@ -1,29 +1,51 @@
-#nullable enable
 namespace Crm.Web.Components
 {
     using Microsoft.AspNetCore.Components;
 
     public partial class Modal
     {
+        private ElementReference _panel;
         private bool _open;
+        private bool _focus;
 
-        [Parameter] 
+        [Parameter]
         public string? Title { get; set; }
 
-        [Parameter] 
+        [Parameter]
         public RenderFragment? ChildContent { get; set; }
 
-        [Parameter] 
+        [Parameter]
         public RenderFragment? Footer { get; set; }
+
+        /// <summary>The user closed the dialog without an answer.</summary>
+        [Parameter]
+        public EventCallback OnCancel { get; set; }
 
         public void Show()
         {
-            _open = true; StateHasChanged();
+            _open = _focus = true;
+            StateHasChanged();
         }
+
         public void Hide()
         {
-            _open = false; StateHasChanged();
+            _open = false;
+            StateHasChanged();
         }
-        private void Close() => Hide();
+
+        protected override async Task OnAfterRenderAsync(bool firstRender)
+        {
+            if (_open && _focus)
+            {
+                _focus = false;
+                await _panel.FocusAsync();
+            }
+        }
+
+        public Task Cancel()
+        {
+            Hide();
+            return OnCancel.InvokeAsync();
+        }
     }
 }

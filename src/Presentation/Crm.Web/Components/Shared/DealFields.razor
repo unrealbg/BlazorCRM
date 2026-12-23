@@ -1,0 +1,56 @@
+@using Crm.Domain.Entities
+
+<div class="field">
+  <label for="deal-title">Title</label>
+  <input id="deal-title" class="input" required maxlength="200" @bind="Deal.Title" />
+</div>
+<div class="field-row">
+  <div class="field">
+    <label for="deal-amount">Amount</label>
+    <input id="deal-amount" class="input" type="number" min="0" step="0.01" required @bind="Deal.Amount" />
+  </div>
+  <div class="field">
+    <label for="deal-currency">Currency</label>
+    <input id="deal-currency" class="input" required maxlength="10" @bind="Deal.Currency" />
+  </div>
+  <div class="field">
+    <label for="deal-probability">Probability, %</label>
+    <input id="deal-probability" class="input" type="number" min="0" max="100" required @bind="Deal.Probability" />
+  </div>
+</div>
+<div class="field-row">
+  <div class="field">
+    <label for="deal-stage">Stage</label>
+    <select id="deal-stage" class="select" @bind="Deal.StageId">
+      @foreach (var s in Stages)
+      {
+        <option value="@s.Id">@s.Name</option>
+      }
+    </select>
+  </div>
+  <div class="field">
+    <label for="deal-status">Status</label>
+    <select id="deal-status" class="select" @bind="Deal.Status">
+      <option value="@DealStatus.Open">Open</option>
+      <option value="@DealStatus.Won">Won</option>
+      <option value="@DealStatus.Lost">Lost</option>
+      <option value="@DealStatus.OnHold">On hold</option>
+    </select>
+  </div>
+  <div class="field">
+    <label for="deal-close">Close date</label>
+    <input id="deal-close" class="input" type="date" value="@Deal.CloseDate?.ToString("yyyy-MM-dd")" @onchange="SetCloseDate" />
+  </div>
+</div>
+
+@code {
+  [Parameter, EditorRequired]
+  public Deal Deal { get; set; } = default!;
+
+  [Parameter, EditorRequired]
+  public IReadOnlyList<Stage> Stages { get; set; } = [];
+
+  // The database accepts only UTC. The close date is a day, not a moment, so it is not converted.
+  private void SetCloseDate(ChangeEventArgs e)
+    => Deal.CloseDate = DateTime.TryParse(e.Value?.ToString(), out var day) ? DateTime.SpecifyKind(day.Date, DateTimeKind.Utc) : null;
+}

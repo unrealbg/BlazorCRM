@@ -1,13 +1,13 @@
 @using Microsoft.AspNetCore.Components
 @using Microsoft.AspNetCore.Components.Web
 
-<div class="@($"p-2 border rounded {Class}")" aria-label="Stage column" @attributes="AdditionalAttributes"
-     @ondrop="OnDrop" @ondrop:preventDefault
-     @ondragover="OnDragOver" @ondragover:preventDefault
-     @ondragenter="OnDragEnter" @ondragleave="OnDragLeave">
-    <div class="fw-semibold">@Title (@Count)</div>
-    <hr />
+<section class="@($"board-column {Class}")" aria-label="@($"{Title}, {Count} deals")" @attributes="AdditionalAttributes"
+         @ondrop="OnDrop" @ondrop:preventDefault
+         @ondragover:preventDefault
+         @ondragenter="OnDragEnter">
+    <header class="board-head">
+        <h2>@Title <span class="count">@Count</span></h2>
+        <span class="meta">@Summary</span>
+    </header>
     @ChildContent
-</div>
-
-
+</section>

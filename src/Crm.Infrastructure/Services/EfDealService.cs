@@ -3,6 +3,7 @@ namespace Crm.Infrastructure.Services
     using Crm.Application.Services;
     using Crm.Contracts.Paging;
     using Crm.Domain.Entities;
+    using Crm.Domain.Enums;
     using Crm.Infrastructure.Persistence;
     using Microsoft.EntityFrameworkCore;
 
@@ -71,6 +72,14 @@ namespace Crm.Infrastructure.Services
 
         public async Task<Deal> UpsertAsync(Deal deal, CancellationToken ct = default)
         {
+            // Totals are per currency and per closing day, so "usd" must not be another currency and a closed deal needs its day.
+            deal.Currency = deal.Currency.Trim().ToUpperInvariant();
+            var now = DateTime.UtcNow;
+            if (deal.Status is DealStatus.Won or DealStatus.Lost && !(deal.CloseDate <= now))
+            {
+                deal.CloseDate = now.Date;
+            }
+
             await using var db = _contexts.CreateDbContext();
             if (deal.Id == Guid.Empty)
             {

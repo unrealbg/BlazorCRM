@@ -27,11 +27,17 @@ namespace Crm.Infrastructure.Identity
             var users = await db.Users.AsNoTracking()
                 .Where(u => db.UserClaims.Any(c => c.UserId == u.Id && c.ClaimType == TenantClaims.TenantId && c.ClaimValue == tenantId))
                 .OrderBy(u => u.Email)
-                .Select(u => new { u.Id, u.Email, u.UserName })
+                .Select(u => new
+                {
+                    u.Id,
+                    u.Email,
+                    u.UserName,
+                    Name = db.UserClaims.Where(c => c.UserId == u.Id && c.ClaimType == TenantClaims.DisplayName).OrderBy(c => c.Id).Select(c => c.ClaimValue).FirstOrDefault()
+                })
                 .ToListAsync(ct);
 
             return users
-                .Select(u => new TenantUser(u.Id, string.IsNullOrWhiteSpace(u.Email) ? (u.UserName ?? u.Id) : u.Email))
+                .Select(u => new TenantUser(u.Id, new[] { u.Name, u.Email, u.UserName }.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? u.Id))
                 .ToList();
         }
     }

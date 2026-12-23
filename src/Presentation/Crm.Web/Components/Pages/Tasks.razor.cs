@@ -5,6 +5,7 @@ namespace Crm.Web.Components.Pages
     using Crm.Contracts.Paging;
     using Crm.Domain.Entities;
     using Crm.Domain.Enums;
+    using Crm.Web.Services;
 
     using Microsoft.AspNetCore.Components;
 
@@ -23,13 +24,20 @@ namespace Crm.Web.Components.Pages
         [Inject] 
         ITenantUserDirectory UserDirectory { get; set; } = default!;
 
+        [Inject]
+        RecordLinks Links { get; set; } = default!;
+
         bool _loading = true;
+        int _total;
         string? _filter;
         string? _ownerFilter;
         string? _priority;
         string? _status;
         List<TaskItem> _items = new();
         IReadOnlyList<TenantUser> _users = [];
+        IReadOnlyDictionary<Guid, RecordLink> _links = new Dictionary<Guid, RecordLink>();
+
+        bool IsFiltered => new[] { _filter, _ownerFilter, _priority, _status }.Any(f => !string.IsNullOrWhiteSpace(f));
 
         protected override async Task OnInitializedAsync() => await Reload();
 
@@ -66,12 +74,22 @@ namespace Crm.Web.Components.Pages
                     SortBy = nameof(TaskItem.DueAt),
                     SortDir = "asc"
                 }, ownerId, priority, status, null, null);
-                _items = res.Items.ToList();
+                var items = res.Items.ToList();
+                _links = await Links.FindAsync(items.Select(t => t.RelatedId));
+                (_items, _total) = (items, res.TotalCount);
             }
             finally
             {
                 _loading = false;
             }
+        }
+
+        /// <summary>Changes one field of the stored task: the row on screen may be older than what others have saved.</summary>
+        private async Task UpdateAsync(TaskItem shown, Action<TaskItem> change)
+        {
+            var current = await Service.GetByIdAsync(shown.Id);
+            change(current);
+            await Service.UpsertAsync(current);
         }
 
         private async Task ChangeStatus(TaskItem t, string? value)
@@ -81,18 +99,14 @@ namespace Crm.Web.Components.Pages
                 return;
             }
 
-            t.Status = st;
-            await Service.UpsertAsync(t);
+            await UpdateAsync(t, current => current.Status = st);
             await Reload();
-            StateHasChanged();
         }
 
         private async Task ChangeOwner(TaskItem t, string? userId)
         {
-            t.OwnerId = string.IsNullOrEmpty(userId) ? null : Guid.Parse(userId);
-            await Service.UpsertAsync(t);
+            await UpdateAsync(t, current => current.OwnerId = string.IsNullOrEmpty(userId) ? null : Guid.Parse(userId));
             await Reload();
-            StateHasChanged();
         }
 
         string OwnerName(Guid? ownerId)
@@ -104,7 +118,7 @@ namespace Crm.Web.Components.Pages
 
             var id = ownerId.Value.ToString();
             var u = _users.FirstOrDefault(x => x.Id == id);
-            return u is null ? id : u.DisplayName;
+            return u is null ? "Former user" : u.DisplayName;
         }
     }
 }

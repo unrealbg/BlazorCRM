@@ -50,6 +50,11 @@ namespace Crm.Infrastructure.Identity
                 logger.LogInformation("Tenant {TenantId} already exists. Skipping tenant seed for identity.", tenant.Id);
             }
 
+            if (tenant.Id == DemoTenant.Id)
+            {
+                throw new InvalidOperationException("Tenancy:DefaultTenantSlug is the public demo. The administrator needs a private tenant.");
+            }
+
             var accessor = scope.ServiceProvider.GetRequiredService<ITenantContextAccessor>();
             accessor.Current = new TenantContext(tenant.Id, tenant.Slug, tenant.Name);
 

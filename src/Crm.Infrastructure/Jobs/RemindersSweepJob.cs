@@ -31,7 +31,9 @@ namespace Crm.Infrastructure.Jobs
             var now = DateTime.UtcNow;
             var soon = now.AddMinutes(15);
 
+            // Visitors of the public demo share its account, so they must not share an inbox.
             var tenants = await db.Tenants.AsNoTracking()
+                .Where(t => t.Id != DemoTenant.Id)
                 .Select(t => new { t.Id, t.Slug, t.Name })
                 .ToListAsync();
 

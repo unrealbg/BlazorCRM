@@ -5,15 +5,11 @@ namespace Crm.Web.Components.Pages
     using Crm.Domain.Enums;
     using Crm.Infrastructure.Files;
     using Crm.Web.Components;
+    using Crm.Web.Services;
 
     using Microsoft.AspNetCore.Components;
     using Microsoft.AspNetCore.Components.Forms;
     using Microsoft.JSInterop;
-
-    using System;
-    using System.Collections.Generic;
-    using System.Linq;
-    using System.Threading.Tasks;
 
     public partial class CompanyDetails
     {
@@ -29,7 +25,12 @@ namespace Crm.Web.Components.Pages
         [Inject]
         IJSRuntime Js { get; set; } = default!;
 
+        [Inject]
+        RecordLinks Links { get; set; } = default!;
+
         Company? _company;
+        IReadOnlyList<RecordLink> _contacts = [];
+        IReadOnlyList<RecordLink> _deals = [];
         bool _loading = true;
         Modal _editModal = default!;
         List<Attachment> _attachments = new();
@@ -41,17 +42,29 @@ namespace Crm.Web.Components.Pages
             _loading = true;
             try
             {
-                _company = await Service.GetByIdAsync(Id);
-                _attachments = (await Attachments.GetForAsync(RelatedToType.Company, Id)).ToList();
-            }
-            catch
-            {
-                _company = null;
+                await LoadAsync();
             }
             finally
             {
                 _loading = false;
             }
+        }
+
+        private async Task LoadAsync()
+        {
+            try
+            {
+                _company = await Service.GetByIdAsync(Id);
+            }
+            catch (KeyNotFoundException)
+            {
+                _company = null;
+                return;
+            }
+
+            _contacts = await Links.ContactsOfAsync(Id);
+            _deals = await Links.DealsOfAsync(Id);
+            _attachments = (await Attachments.GetForAsync(RelatedToType.Company, Id)).ToList();
         }
 
         private async Task SaveAsync()
@@ -63,6 +76,7 @@ namespace Crm.Web.Components.Pages
 
             await Service.UpsertAsync(_company);
             _editModal.Hide();
+            await LoadAsync();
         }
 
         private async Task OnUpload(InputFileChangeEventArgs e)
@@ -103,26 +117,6 @@ namespace Crm.Web.Components.Pages
             await Attachments.DeleteAsync(_pendingAttachmentId);
             _pendingAttachmentId = Guid.Empty;
             _attachments = (await Attachments.GetForAsync(RelatedToType.Company, Id)).ToList();
-        }
-
-        static string FormatSize(long size)
-        {
-            if (size < 1024)
-            {
-                return $"{size} B";
-            }
-
-            if (size < 1024 * 1024)
-            {
-                return $"{size / 1024d:0.#} KB";
-            }
-
-            if (size < 1024 * 1024 * 1024)
-            {
-                return $"{size / (1024d * 1024d):0.#} MB";
-            }
-
-            return $"{size / (1024d * 1024d * 1024d):0.#} GB";
         }
     }
 }

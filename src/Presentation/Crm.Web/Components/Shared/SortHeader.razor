@@ -1,0 +1,20 @@
+<th scope="col" aria-sort="@(Current != Field ? "none" : Ascending ? "ascending" : "descending")">
+  <button type="button" class="sort" @onclick="() => OnSort.InvokeAsync(Field)">@Label<span aria-hidden="true">@(Current != Field ? null : Ascending ? "\u2191" : "\u2193")</span></button>
+</th>
+
+@code {
+  [Parameter, EditorRequired]
+  public string Label { get; set; } = string.Empty;
+
+  [Parameter, EditorRequired]
+  public string Field { get; set; } = string.Empty;
+
+  [Parameter, EditorRequired]
+  public string Current { get; set; } = string.Empty;
+
+  [Parameter]
+  public bool Ascending { get; set; }
+
+  [Parameter]
+  public EventCallback<string> OnSort { get; set; }
+}

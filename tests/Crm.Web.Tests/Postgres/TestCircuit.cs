@@ -45,6 +45,17 @@ namespace Crm.Web.Tests.Postgres
         public static async Task<TestCircuit> OpenAsync(PostgresApp app, string tenant, string email)
         {
             var (client, _, cookies) = await app.SignInAsync(tenant, email);
+            return await OpenAsync(app, client, cookies);
+        }
+
+        public static async Task<TestCircuit> OpenDemoAsync(PostgresApp app)
+        {
+            var (client, _, cookies) = await app.TryDemoAsync();
+            return await OpenAsync(app, client, cookies);
+        }
+
+        private static async Task<TestCircuit> OpenAsync(PostgresApp app, HttpClient client, string cookies)
+        {
             var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get(IdentityConstants.ApplicationScheme);
             var ticket = options.TicketDataFormat.Unprotect(cookies.Split($"{options.Cookie.Name}=")[1].Split(';')[0]);
             var circuit = new TestCircuit(app.Services.CreateAsyncScope(), client, cookies);

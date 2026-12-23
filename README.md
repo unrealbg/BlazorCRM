@@ -16,7 +16,8 @@ The solution demonstrates real-world practices: CQRS via MediatR, multi-tenancy,
 
 ## Features
 
-- Blazor Server UI: Companies, Contacts, Deals, Tasks, Activities, Dashboard and details pages
+- Dashboard, pipeline board, contacts, companies, tasks, activities and detail pages, for desktop, tablet and phone, light and dark
+- Optional [public demo](#public-demo): one button, a separate session per visitor, read-only synthetic data
 - EF Core + PostgreSQL; migrations applied on startup in Development, on request in production
 - ASP.NET Core Identity + roles (Admin/Manager/User), Cookie login (web) and JWT (API)
 - Multi-tenancy by subdomain, with tenant checks on every read and write
@@ -26,10 +27,6 @@ The solution demonstrates real-world practices: CQRS via MediatR, multi-tenancy,
 - Output caching, Response compression, CORS, Rate limiting, Health checks
 - OpenTelemetry (traces/metrics) with OTLP exporter
 - File storage (IAttachmentService, LocalFileStorage) + download endpoint
-
-## Screenshots
-
-![Blazor CRM Screenshot](https://www.unrealbg.com/blazorcrm/blazorcrm.png)
 
 ## Tech stack
 
@@ -63,8 +60,18 @@ dotnet run --launch-profile https
 ```
 
 Open https://localhost:7125 and sign in as `admin@local` with the password you chose. The database, the schema and
-the demo data are created on the first start. `localhost` is the default tenant; other tenants are at
-`https://<slug>.localhost:7125`.
+the sample data are created on the first start. `localhost` is the default tenant; other tenants are at
+`https://<slug>.localhost:7125`. The public demo is at https://showcase.dev.localhost:7125.
+
+### Public demo
+
+With `Demo:Enabled=true` the host `<Demo:TenantSlug>.<Tenancy:BaseDomain>` shows a landing page with a **Try demo** button.
+
+- Every visitor gets a separate session of up to eight hours. There is no sign-up, and the account behind it has no password, so the demo has no credentials to publish.
+- The demo tenant has a fixed identifier, and `MutationAuthorizer` refuses every change to it, whatever role the account has. The interface also leaves out the edit controls, but nothing depends on that.
+- The data is invented: 14 companies, 25 contacts, 37 deals, 20 activities and 16 tasks, with `.example` addresses and `555-01xx` phone numbers. Every start and a job at 00:05 UTC bring the same records back and move their dates, so the dashboard stays current. Nothing is added twice.
+- The administrator works in another tenant, on another host. The application refuses to start if both have the same slug.
+- Switching the demo off ends all visits at the next start. The data stays.
 
 ### Configuration
 
@@ -77,11 +84,12 @@ the demo data are created on the first start. `localhost` is the default tenant;
 | `Tenancy:BaseDomain` | Tenants are served at `<slug>.<BaseDomain>`. |
 | `Tenancy:DefaultTenantSlug`, `Tenancy:DefaultTenantName` | The tenant created on the first start. |
 | `Seed:AdminEmail`, `Seed:AdminPassword`, `Seed:AdminRoles` | The first administrator. There is no default password. |
-| `Seed:DemoData` | Adds synthetic demo data. On in Development. |
+| `Seed:DemoData` | Adds the synthetic sample data to the default tenant while it is empty. On in Development. |
+| `Demo:Enabled`, `Demo:TenantSlug` | The [public demo](#public-demo) and its host. Off by default, on in Development; `showcase`. |
 | `Database:AutoMigrate` | Applies migrations on startup. Always on in Development. |
 | `Attachments:UploadsRootPath` | Private upload folder, `App_Data/attachments` by default. A folder inside `wwwroot` is refused. |
 | `Attachments:MaxUploadBytes`, `Attachments:AllowedContentTypes` | Upload limits. |
-| `RateLimiting:ApiPermitLimit`, `RateLimiting:AuthPermitLimit` | Requests per minute per user (60) and sign-in attempts per minute per address (10). |
+| `RateLimiting:ApiPermitLimit`, `RateLimiting:AuthPermitLimit`, `RateLimiting:DemoPermitLimit` | API requests per minute per user (60), sign-in attempts per minute per address (10), and all requests to the public demo per minute per address (300). |
 | `ReverseProxy:KnownProxies`, `ReverseProxy:KnownNetworks`, `ReverseProxy:DirectTls` | Trusted proxy, see [ops.md](ops.md). |
 | `Cors:AllowedOrigins` | Origins for the "maui" CORS policy. |
 | `Quartz:SchemaSqlPath` | Optional path to the Quartz SQL script. |
@@ -124,14 +132,14 @@ Manual EF commands:
 
 - Authentication: Cookie (web) and JWT (API). A policy scheme chooses based on Authorization header.
 - Every page requires a signed-in user unless it is marked `[AllowAnonymous]` (see `Components/Pages/_Imports.razor`).
-- Policies/Permissions: see Crm.Application.Security.Permissions and Program.cs. Hiding a button is not a check: `CrmDbContext.SaveChangesAsync` refuses every change to tenant data unless the user has the permission in the database at that moment. This covers pages, commands, API endpoints, imports, attachments and Kanban moves. A new kind of tenant data is refused until `TenantWritePermissions` names its permission. Only code that asks for a `SystemTenantProvider` context, such as seeding, writes without a user.
+- Policies/Permissions: see Crm.Application.Security.Permissions and Program.cs. Hiding a button is not a check: `CrmDbContext.SaveChangesAsync` refuses every change to tenant data unless the user has the permission in the database at that moment. This covers pages, commands, API endpoints, imports, attachments and Kanban moves. A new kind of tenant data is refused until `TenantWritePermissions` names its permission. Only the three seeders write without a user, through a `SystemTenantProvider` context. It is not registered in the container, and a test fails if other code starts to use it.
 - Do not change tenant data with `ExecuteUpdate`, `ExecuteDelete` or raw SQL: they skip these checks.
-- Roles: Admin/Manager/User (seeded). Roles are not stored per tenant, so **an account belongs to exactly one tenant**. An account with two `tenant` claims is refused in both. Someone who works in two tenants needs two accounts, and the public demo account must be a synthetic one that exists only in the demo tenant.
+- Roles: Admin/Manager/User (seeded). Roles are not stored per tenant, so **an account belongs to exactly one tenant**. An account with two `tenant` claims is refused in both. Someone who works in two tenants needs two accounts.
 - Tenancy: the host selects the tenant. A cookie or token is accepted only on the host of the tenant it was issued for.
 - Reads use global query filters. Writes pass `TenantWriteGuard`, which rejects foreign records, moving a record to another tenant, and links to records or users of another tenant.
 - Every sign-in is a row in `UserSessions`. The cookie, the access tokens and the refresh tokens of that sign-in are valid only while it is.
 - Protected API responses are not cached: there is no output cache, and they are sent with `Cache-Control: private, no-store`.
-- Antiforgery: HTML form endpoints (/auth/login and /auth/logout) validate antiforgery tokens. The Blazor forms include <AntiforgeryToken /> inside the form body (not in <head>).
+- Antiforgery: HTML form endpoints (/auth/login, /auth/demo and /auth/logout) validate antiforgery tokens. The Blazor forms include <AntiforgeryToken /> inside the form body (not in <head>).
 
 ### When access ends
 
@@ -145,15 +153,17 @@ After a lost membership or role, a password change, a deleted account, a sign-ou
 | Reading in an open Blazor page | At most `Session:RevalidationSeconds` (30 by default) plus the time of one check. The page then asks to sign in again. |
 | Notification hub connection | After the same interval, plus about a second. It must connect and authenticate again. |
 
-A change that was already being saved when access ended may still complete.
+The permission is read just before a change is saved. A change that has passed that check when access ends may still complete; the next one is refused.
 
 Signing out ends the session of that browser, in all its tabs, or of that token (`/api/auth/logout`). Presenting a used
 refresh token ends the session it belongs to. Neither affects the user's other devices; changing the password ends all of them.
 
 Two cases to know:
 
-- Failed passwords lock new sign-ins for five minutes but do not interrupt sessions that are already open. To block a user, set a lockout end far in the future.
-- A lost membership or a lockout suspends sign-ins instead of deleting them: if it is taken back, those that have not expired work again. To end them for good, change the password as well.
+- Five failed passwords lock new sign-ins for five minutes but do not interrupt sessions that are already open. To block a user, set a lockout end far in the future.
+- A lost membership ends its sign-ins for good. Someone who is added again has to sign in again. A lockout only suspends them: when it is lifted, those that have not expired work again. To end them for good, change the password as well.
+
+A sign-in is bound to the row of the `tenant` claim that made the user a member. To change a membership, delete the row and add a new one; never `UPDATE` it with SQL.
 
 ## Performance notes
 
@@ -320,6 +330,7 @@ Health
 Form login (web)
 
 - POST /auth/login — Cookie sign-in for Blazor UI form
+- POST /auth/demo — starts a visit; exists only on the host of the public demo
 
 ## Telemetry
 
@@ -333,14 +344,14 @@ Form login (web)
 
 ## UI and safety
 
-- Blazor components in src/Presentation/Crm.Web/Components and src/Presentation/Crm.UI
+- Blazor components in src/Presentation/Crm.Web/Components and src/Presentation/Crm.UI, see [docs/ui.md](docs/ui.md)
 - Tightened CSP (no inline scripts), static assets from wwwroot
-- Compression and output cache enabled
+- Compression enabled
 
 ## Testing
 
 - `dotnet test BlazorCrm.sln -c Release`
-- The tests in `tests/Crm.Web.Tests/Postgres` run the application in its production configuration against a disposable PostgreSQL container, with two tenants. They need Docker and fail without it.
+- The tests in `tests/Crm.Web.Tests/Postgres` run the application in its production configuration against a disposable PostgreSQL container, with two tenants and the public demo. They need Docker and fail without it.
 - `dotnet restore` audits direct and transitive packages. CI treats every advisory as an error.
 
 ## MediatR version
