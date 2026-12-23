@@ -76,6 +76,10 @@ Tenancy__DefaultTenantSlug="main"   # the private tenant of the administrator
 - Leave `Seed:DemoData` off. It fills the private tenant with sample records, and the public demo does not need it.
 - The demo sends nothing: there is no e-mail or other outside service behind it.
 - One address can start 10 visits (`RateLimiting:AuthPermitLimit`) and make 300 requests (`RateLimiting:DemoPermitLimit`) per minute, and keep 20 pages open (`RateLimiting:DemoOpenPagesPerAddress`). All visitors together can keep 100 pages open (`RateLimiting:DemoOpenPages`). Further pages show their content, but are not interactive.
+- `Demo__Sandbox__Enabled=true` gives every visitor a temporary workspace that can be changed. Only for an instance without real data: while it is on, **no other tenant of this instance can be changed**, also not by its administrator. The application refuses to start with limits out of range.
+- Workspaces are deleted when the visitor leaves, by a job every minute, and at the start of the application: first the sessions end, then files, records and accounts go, and the row in `SandboxWorkspaces` last. An interrupted deletion continues at the next run. It never touches a tenant without such a row and a `sandbox-` slug.
+- After `Demo__Sandbox__Enabled=false` and a restart all workspaces are deleted. To see how many are open: `SELECT count(*), min("ExpiresAtUtc") FROM "SandboxWorkspaces";`
+- A backup of the demo database is not needed. If one is restored anyway, its workspaces have passed their end and are deleted at the start.
 - A demo in the same process still shares memory and CPU with the private tenant. `deploy/` therefore runs it as an instance of its own with its own database.
 
 ### Caddy

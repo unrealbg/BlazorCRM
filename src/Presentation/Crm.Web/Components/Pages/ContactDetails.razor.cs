@@ -1,5 +1,6 @@
 namespace Crm.Web.Components.Pages
 {
+    using Crm.Application.Common.Multitenancy;
     using Crm.Application.Services;
     using Crm.Domain.Entities;
     using Crm.Domain.Enums;
@@ -27,6 +28,9 @@ namespace Crm.Web.Components.Pages
 
         [Inject]
         RecordLinks Links { get; set; } = default!;
+
+        [Inject]
+        NavigationManager Nav { get; set; } = default!;
 
         Contact? _contact;
         RecordLink? _company;
@@ -67,6 +71,18 @@ namespace Crm.Web.Components.Pages
             _attachments = (await Attachments.GetForAsync(RelatedToType.Contact, Id)).ToList();
         }
 
+        private async Task DeleteAsync()
+        {
+            // They cannot be reached without the record. Read again: another tab may have added some.
+            foreach (var file in (await Attachments.GetForAsync(RelatedToType.Contact, Id)).ToList())
+            {
+                await Attachments.DeleteAsync(file.Id);
+            }
+
+            await Service.DeleteAsync(Id);
+            Nav.NavigateTo("/contacts");
+        }
+
         private async Task SaveAsync()
         {
             if (_contact is null)
@@ -92,7 +108,7 @@ namespace Crm.Web.Components.Pages
             {
                 await Attachments.UploadAsync(stream, file.Name, file.ContentType ?? "application/octet-stream", RelatedToType.Contact, Id);
             }
-            catch (AttachmentStorageException ex)
+            catch (Exception ex) when (ex is AttachmentStorageException or SandboxLimitException)
             {
                 await Js.InvokeVoidAsync("showToast", ex.Message, "error");
                 return;

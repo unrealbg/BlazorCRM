@@ -6,7 +6,7 @@ One server, one image, two instances:
 | --- | --- | --- |
 | Address | `https://demo.<your domain>` | `https://team.<your domain>` |
 | Containers | `demo-app`, `demo-db` | `private-app`, `private-db` |
-| Way in | **Try demo** button, no account, read-only | Password, and only from `PRIVATE_ALLOWED_IPS` |
+| Way in | **Try demo** button, no account. Read-only, or a temporary workspace per visitor with `DEMO_SANDBOX=true` | Password, and only from `PRIVATE_ALLOWED_IPS` |
 | Data | Invented, rebuilt from code | Yours, needs a backup |
 
 They have separate databases, volumes, networks, passwords, signing keys and cookie keys, and fixed limits for memory, CPU and
@@ -19,8 +19,7 @@ way out to the Internet. All containers run as ordinary users, without capabilit
    Deleting the file is not enough. `init.sh` creates new ones for this deployment and reuses none.
 2. Point both host names to the server with **A records only**. The ports listen on IPv4. Behind Docker, IPv6 visitors
    would all have the same address, which breaks the limits per address and `PRIVATE_ALLOWED_IPS`.
-3. Ports 80 and 443 must be free. This package does not support a second proxy in front of Caddy: all visitors
-   would again have the same address.
+3. Ports 80 and 443 must be free. If another Caddy already uses them, see [Behind another proxy](#behind-another-proxy).
 4. Clone with the usual `umask 022`: the containers read `Caddyfile` and `db/` as ordinary users. `init.sh` corrects this once, `git pull` does not.
 5. Docker Engine 25 and Compose 2.24 or later, `bash` and `openssl`; about 2 GB of free memory and 5 GB of disk.
 
@@ -34,7 +33,7 @@ docker build -f deploy/Dockerfile --target app -t blazorcrm-app:$TAG .
 docker build -f deploy/Dockerfile --target proxy -t blazorcrm-proxy:$TAG .
 
 cd deploy
-cp .env.example .env      # fill in; IMAGE_TAG is the value of $TAG
+cp .env.example .env      # fill in; IMAGE_TAG is the value of $TAG; DEMO_SANDBOX=true for the interactive demo
 ./init.sh                 # creates ./secrets, prints no secret
 
 docker compose run --rm demo-app --migrate
@@ -57,6 +56,32 @@ Then:
 
 The private CRM starts with sample records, because a new one has no pipeline and there is no page to create one. Delete the
 records you do not want; they do not come back.
+
+## Behind another proxy
+
+For a server where a Caddy of its own already owns ports 80 and 443. Set in `.env`, before the first start:
+
+```bash
+COMPOSE_FILE=compose.yaml:compose.host-proxy.yaml
+HTTP_PORT=18080          # any free port; it listens on 127.0.0.1 only
+CADDY_TLS=internal       # unused, the other proxy has the certificates
+```
+
+Add to the Caddyfile of the server, then reload it:
+
+```caddyfile
+demo.<your domain>, team.<your domain> {
+	reverse_proxy 127.0.0.1:18080
+}
+```
+
+- The proxy must run on the server itself, not in a container of another Docker network, and must pass on the host name. Caddy does so by default.
+- It is the only one that may name the address of a visitor: requests from the server reach the package from the gateway `172.30.83.1` (`EDGE_NET`), and `X-Forwarded-For` counts from there only. Of several addresses the last one counts, which is the one the proxy added itself. Without it `PRIVATE_ALLOWED_IPS` refuses everyone.
+- If a CDN stands in front of that proxy, configure its `trusted_proxies` there. Otherwise all visitors have the address of the CDN.
+- Requests without `X-Forwarded-Proto: https` get 400. Whoever has an account on the server can call the port directly and invent an address; the sign-in page is then the barrier.
+- Check from outside that a foreign address gets 403 on the private host before you use it.
+
+This was rehearsed with a second Caddy on Docker Desktop, not on a real server.
 
 ## Check
 
@@ -99,7 +124,7 @@ Old backups are not deleted. A restore never writes into an existing stack; it f
 
 ```bash
 cp .env restore.env
-# Change in restore.env: COMPOSE_PROJECT_NAME, SECRETS_DIR, DEMO_FRONT_NET, PRIVATE_FRONT_NET, HTTP_PORT, HTTPS_PORT,
+# Change in restore.env: COMPOSE_PROJECT_NAME, SECRETS_DIR, DEMO_FRONT_NET, PRIVATE_FRONT_NET, EDGE_NET if it is set, HTTP_PORT, HTTPS_PORT,
 # BIND_ADDRESS=127.0.0.1, CADDY_TLS=internal, and IMAGE_TAG if the backup is from another version.
 export ENV_FILE=restore.env
 ./init.sh
@@ -127,12 +152,16 @@ To go back, run `docker compose down`, swap the two files again and start. Every
 | Setting in `.env` | Effect |
 | --- | --- |
 | `PRIVATE_ALLOWED_IPS` | Who reaches the private host at all. `0.0.0.0/0` opens it; then only the sign-in page protects it (10 attempts per minute and address, lockout after five wrong passwords). |
+| `DEMO_SANDBOX` | `true` gives each demo visitor a temporary workspace that can be changed. `false`, the default, leaves the demo read-only and deletes all workspaces at the next start. The private instance has it off, whatever `.env` says. |
+| `DEMO_SANDBOX_MINUTES`, `DEMO_SANDBOX_MAX`, `DEMO_SANDBOX_MAX_PER_ADDRESS`, `DEMO_SANDBOX_STARTS_PER_HOUR` | Lifetime (60), open workspaces in total (20) and for one address (5), new ones per hour and address (10). |
 | `DEMO_REQUESTS_PER_MINUTE` | Requests to the demo per address, 300. |
 | `DEMO_OPEN_PAGES_PER_ADDRESS`, `DEMO_OPEN_PAGES` | Open demo pages for one address (20) and for everyone (100). The next page shows its content and a message, but is not interactive. |
 
 - Caddy serves both hosts, so it is the one thing a visitor of the demo can still overload. Its connections are capped and idle ones
   close after 30 seconds, but someone who keeps opening thousands can make the private host slow or unreachable meanwhile. Against that, limit the connections per
   address to port 443 in the firewall of the hosting provider, or in the `DOCKER-USER` chain (Docker bypasses `ufw`).
+- Four addresses can take all 20 workspaces for up to an hour. Behind another proxy that accepts IPv6, every /64 network counts as one address, so a single customer can do it. Other visitors then get the read-only tour.
+- 20 full workspaces hold at most 200 MB of files and 10,000 records.
 - Switch the demo off: `docker compose stop demo-app demo-db`. The private CRM does not notice.
 - Run one container per service. Limits, notifications and caches live in the memory of the process.
 - `docker compose down -v` deletes all data.

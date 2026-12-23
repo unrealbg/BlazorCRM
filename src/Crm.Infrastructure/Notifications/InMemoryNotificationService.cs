@@ -9,12 +9,28 @@ namespace Crm.Infrastructure.Notifications
 
         private readonly IHubContext<NotificationsHub> _hub;
         private readonly Dictionary<Guid, LinkedList<Entry>> _byTenant = new();
+        private readonly Dictionary<Guid, HashSet<string>> _publishedOnce = new();
         private readonly List<Subscription> _subscriptions = new();
         private readonly object _lock = new();
 
         public InMemoryNotificationService(IHubContext<NotificationsHub> hub) => _hub = hub;
 
-        public async Task PublishAsync(Guid tenantId, string? userId, string title, string message, string severity = "Info", CancellationToken ct = default)
+        public Task PublishAsync(Guid tenantId, string? userId, string title, string message, string severity = "Info", CancellationToken ct = default)
+            => PublishAsync(tenantId, userId, null, title, message, severity, ct);
+
+        public Task PublishOnceAsync(Guid tenantId, string? userId, string key, string title, string message, string severity = "Info", CancellationToken ct = default)
+            => PublishAsync(tenantId, userId, key, title, message, severity, ct);
+
+        public void Forget(Guid tenantId)
+        {
+            lock (_lock)
+            {
+                _byTenant.Remove(tenantId);
+                _publishedOnce.Remove(tenantId);
+            }
+        }
+
+        private async Task PublishAsync(Guid tenantId, string? userId, string? key, string title, string message, string severity, CancellationToken ct)
         {
             if (tenantId == Guid.Empty)
             {
@@ -25,6 +41,20 @@ namespace Crm.Infrastructure.Notifications
             Subscription[] receivers;
             lock (_lock)
             {
+                if (key is not null)
+                {
+                    // Kept apart from the entries: old ones are dropped, and must not come back because of that.
+                    if (!_publishedOnce.TryGetValue(tenantId, out var keys))
+                    {
+                        _publishedOnce[tenantId] = keys = new HashSet<string>(StringComparer.Ordinal);
+                    }
+
+                    if (!keys.Add(key))
+                    {
+                        return;
+                    }
+                }
+
                 if (!_byTenant.TryGetValue(tenantId, out var items))
                 {
                     _byTenant[tenantId] = items = new LinkedList<Entry>();

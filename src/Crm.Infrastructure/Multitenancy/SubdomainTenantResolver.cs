@@ -65,7 +65,8 @@ namespace Crm.Infrastructure.Multitenancy
 
             slug = slug.ToLowerInvariant();
             using var db = new CrmDbContext(_dbOptions, new NullTenantProvider());
-            var tenant = await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Slug == slug);
+            // A temporary workspace has no host of its own: only the session of its visitor leads there.
+            var tenant = await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Slug == slug && !db.SandboxWorkspaces.Any(w => w.TenantId == t.Id));
             if (tenant is null && isDev && !string.IsNullOrWhiteSpace(_defaultTenantSlug)
                 && !string.Equals(slug, _defaultTenantSlug, StringComparison.OrdinalIgnoreCase))
             {

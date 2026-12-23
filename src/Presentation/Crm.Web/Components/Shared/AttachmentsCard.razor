@@ -43,6 +43,6 @@
   [Parameter]
   public EventCallback<Guid> OnDelete { get; set; }
 
-  private static string FormatSize(long size)
+  public static string FormatSize(long size)
     => size >= 1024 * 1024 ? $"{size / (1024d * 1024d):0.#} MB" : size >= 1024 ? $"{size / 1024d:0.#} KB" : $"{size} B";
 }

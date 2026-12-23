@@ -1,5 +1,6 @@
 namespace Crm.Infrastructure.Identity
 {
+    using System.Globalization;
     using System.Security.Claims;
     using Crm.Application.Common.Multitenancy;
     using Crm.Infrastructure.Persistence;
@@ -7,6 +8,7 @@ namespace Crm.Infrastructure.Identity
     using Microsoft.AspNetCore.Identity;
     using Microsoft.EntityFrameworkCore;
     using Microsoft.Extensions.Configuration;
+    using Microsoft.Extensions.Options;
 
     /// <summary>Starts, checks and ends sign-in sessions. Every check reads the database.</summary>
     public sealed class UserSessionService
@@ -20,17 +22,20 @@ namespace Crm.Infrastructure.Identity
         private readonly UserManager<IdentityUser> _users;
         private readonly IUserClaimsPrincipalFactory<IdentityUser> _principals;
         private readonly IUserTenantMembership _membership;
+        private readonly DemoOptions _demo;
 
         public UserSessionService(
             CrmDbContext db,
             UserManager<IdentityUser> users,
             IUserClaimsPrincipalFactory<IdentityUser> principals,
-            IUserTenantMembership membership)
+            IUserTenantMembership membership,
+            IOptions<DemoOptions> demo)
         {
             _db = db;
             _users = users;
             _principals = principals;
             _membership = membership;
+            _demo = demo.Value;
         }
 
         /// <summary>
@@ -62,7 +67,17 @@ namespace Crm.Infrastructure.Identity
 
         /// <summary>Returns the user of a session that is still valid for the tenant, or null.</summary>
         public async Task<IdentityUser?> GetActiveUserAsync(Guid sessionId, string userId, Guid tenantId, CancellationToken ct = default)
+            => (await FindActiveAsync(sessionId, userId, tenantId, ct))?.User;
+
+        private async Task<(IdentityUser User, DateTime? WorkspaceExpiresAtUtc)?> FindActiveAsync(Guid sessionId, string userId, Guid tenantId, CancellationToken ct)
         {
+            // A temporary workspace is open to its own visitor only, until its time is up and while the demo offers them.
+            var workspace = await _db.SandboxWorkspaces.AsNoTracking().FirstOrDefaultAsync(w => w.TenantId == tenantId, ct);
+            if (workspace is not null && !(_demo.OffersSandbox && workspace.IsOpenTo(userId, DateTime.UtcNow)))
+            {
+                return null;
+            }
+
             var session = await _db.UserSessions.AsNoTracking()
                 .FirstOrDefaultAsync(s => s.Id == sessionId && s.UserId == userId && s.TenantId == tenantId && s.RevokedAtUtc == null, ct);
             if (session is null
@@ -75,7 +90,7 @@ namespace Crm.Infrastructure.Identity
                 return null;
             }
 
-            return user;
+            return (user, workspace?.ExpiresAtUtc);
         }
 
         /// <summary>Returns the principal with its current roles and claims, or null when the session is no longer valid.</summary>
@@ -85,15 +100,21 @@ namespace Crm.Infrastructure.Identity
                 || principal.GetActiveTenantId() is not Guid tenantId
                 || GetSessionId(principal) is not Guid sessionId
                 || principal.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } userId
-                || await GetActiveUserAsync(sessionId, userId, tenantId, ct) is not { } user)
+                || await FindActiveAsync(sessionId, userId, tenantId, ct) is not { } active)
             {
                 return null;
             }
 
-            var refreshed = await _principals.CreateAsync(user);
-            ((ClaimsIdentity)refreshed.Identity!).AddClaims(principal.Claims
+            var refreshed = await _principals.CreateAsync(active.User);
+            var identity = (ClaimsIdentity)refreshed.Identity!;
+            identity.AddClaims(principal.Claims
                 .Where(c => TenantClaims.IsTenantClaim(c.Type) || c.Type == SessionClaim)
                 .Select(c => new Claim(c.Type, c.Value)));
+            if (active.WorkspaceExpiresAtUtc is DateTime expires)
+            {
+                identity.AddClaim(new Claim(TenantClaims.SandboxExpires, expires.ToString("O", CultureInfo.InvariantCulture)));
+            }
+
             return refreshed;
         }
 

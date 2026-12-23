@@ -356,6 +356,23 @@ kbd {
   height: 15px;
 }
 
+.demo-time {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.demo-links {
+  display: flex;
+  gap: 14px;
+  margin-left: 6px;
+  white-space: nowrap;
+}
+
+.demo-links a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .content {
   width: 100%;
   max-width: 1360px;

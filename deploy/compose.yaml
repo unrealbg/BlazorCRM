@@ -113,6 +113,12 @@ services:
       Tenancy__DefaultTenantName: Internal
       Seed__AdminEmail: unused@demo.invalid
       ReverseProxy__KnownProxies__0: ${DEMO_FRONT_NET:-172.30.81}.10
+      # Temporary workspaces that visitors can change. This is the only instance that offers them, and only on request.
+      Demo__Sandbox__Enabled: ${DEMO_SANDBOX:-false}
+      Demo__Sandbox__LifetimeMinutes: ${DEMO_SANDBOX_MINUTES:-60}
+      Demo__Sandbox__MaxWorkspaces: ${DEMO_SANDBOX_MAX:-20}
+      Demo__Sandbox__MaxWorkspacesPerAddress: ${DEMO_SANDBOX_MAX_PER_ADDRESS:-5}
+      RateLimiting__SandboxPermitLimit: ${DEMO_SANDBOX_STARTS_PER_HOUR:-10}
       RateLimiting__DemoPermitLimit: ${DEMO_REQUESTS_PER_MINUTE:-300}
       RateLimiting__DemoOpenPages: ${DEMO_OPEN_PAGES:-100}
       RateLimiting__DemoOpenPagesPerAddress: ${DEMO_OPEN_PAGES_PER_ADDRESS:-20}
@@ -138,6 +144,7 @@ services:
       <<: *app-environment
       AllowedHosts: ${PRIVATE_SLUG:?set it in .env}.${BASE_DOMAIN:?set it in .env}
       Demo__Enabled: "false"
+      Demo__Sandbox__Enabled: "false"
       Tenancy__DefaultTenantSlug: ${PRIVATE_SLUG:?set it in .env}
       Tenancy__DefaultTenantName: ${PRIVATE_NAME:-BlazorCRM}
       Seed__AdminEmail: ${PRIVATE_ADMIN_EMAIL:?set it in .env}

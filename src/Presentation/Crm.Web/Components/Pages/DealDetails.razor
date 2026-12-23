@@ -15,7 +15,10 @@ else
       <p class="meta">@Money.Format(_deal.Amount, _deal.Currency)</p>
     </div>
     <AuthorizeView Policy="@Permissions.Deals_Write">
-      <button type="button" class="btn" @onclick="() => _editModal.Show()">Edit</button>
+      <div class="actions">
+        <button type="button" class="btn" @onclick="() => _editModal.Show()">Edit</button>
+        <DeleteRecord Kind="deal" OnConfirmed="DeleteAsync" />
+      </div>
     </AuthorizeView>
   </div>
 

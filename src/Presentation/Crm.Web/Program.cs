@@ -8,6 +8,7 @@ using Crm.Infrastructure.Identity;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server.Circuits;
+using Crm.Infrastructure.Sandbox;
 using Crm.Infrastructure.Seeding;
 using Crm.Application;
 using Crm.Application.Common.Behaviors;
@@ -133,6 +134,9 @@ builder.Services.AddScoped<ICurrentUser, CurrentUser>();
 builder.Services.AddSingleton<IFileStorage, LocalFileStorage>();
 builder.Services.AddScoped<IAttachmentService, EfAttachmentService>();
 
+// Temporary workspaces of the public demo
+builder.Services.AddScoped<SandboxWorkspaceService>();
+
 // Caching
 builder.Services.AddMemoryCache();
 
@@ -187,6 +191,13 @@ else
         q.AddTrigger(t => t.ForJob(demoKey)
             .WithIdentity("DemoRefresh-trigger")
             .WithCronSchedule("0 5 0 * * ?", x => x.InTimeZone(TimeZoneInfo.Utc)));
+
+        var sandboxKey = new JobKey("SandboxCleanup");
+        q.AddJob<SandboxCleanupJob>(opts => opts.WithIdentity(sandboxKey));
+        q.AddTrigger(t => t.ForJob(sandboxKey)
+            .WithIdentity("SandboxCleanup-trigger")
+            .StartNow()
+            .WithSimpleSchedule(x => x.WithIntervalInMinutes(1).RepeatForever()));
     });
     builder.Services.AddQuartzHostedService(opt => { opt.WaitForJobsToComplete = true; });
 }
@@ -274,7 +285,8 @@ builder.Services.AddAuthentication(options =>
 
     static Task ToLanding(RedirectContext<CookieAuthenticationOptions> ctx)
     {
-        ctx.Response.Redirect("/welcome");
+        // Someone who still has a cookie was inside, and should learn why they are not any more.
+        ctx.Response.Redirect(ctx.Request.Cookies.ContainsKey(ctx.Options.Cookie.Name!) ? "/welcome?r=ended" : "/welcome");
         return Task.CompletedTask;
     }
 
@@ -321,6 +333,13 @@ builder.Services.AddRateLimiter(o =>
     o.OnRejected = async (context, ct) =>
     {
         var response = context.HttpContext.Response;
+        if (context.HttpContext.Request.Path == "/auth/sandbox")
+        {
+            // A visitor pressed a button and should get a page, not a bare message.
+            response.Redirect("/welcome?r=wait");
+            return;
+        }
+
         response.Headers.RetryAfter = "60";
         if (!context.HttpContext.Request.Path.StartsWithSegments("/api"))
         {
@@ -330,20 +349,23 @@ builder.Services.AddRateLimiter(o =>
     // Visitors of the public demo share one account, so they are told apart by address.
     o.AddPolicy("api", ctx => PerMinute(
         ctx,
-        ctx.User.GetActiveTenantId() != DemoTenant.Id && ctx.User.FindFirstValue(ClaimTypes.NameIdentifier) is { } userId ? userId : ClientAddress(ctx),
+        ctx.User.GetActiveTenantId() != DemoTenant.Id && ctx.User.FindFirstValue(ClaimTypes.NameIdentifier) is { } userId ? userId : ctx.GetClientAddress(),
         "RateLimiting:ApiPermitLimit",
         60));
 
     // Sign-in and token refresh are limited by client address: account lockout alone does not stop password spraying.
-    o.AddPolicy("auth", ctx => PerMinute(ctx, ClientAddress(ctx), "RateLimiting:AuthPermitLimit", 10));
+    o.AddPolicy("auth", ctx => PerMinute(ctx, ctx.GetClientAddress(), "RateLimiting:AuthPermitLimit", 10));
+
+    // Every demo workspace costs a few hundred rows, so one address cannot create them without end.
+    o.AddPolicy("sandbox", ctx => Fixed(ctx, ctx.GetClientAddress(), "RateLimiting:SandboxPermitLimit", 10, TimeSpan.FromHours(1)));
 
     // Anyone may open the public demo. An open page holds a connection and memory until it is closed, so their number
     // is limited as well: for one address first, so that a refused page does not use up the places of all others.
     o.GlobalLimiter = PartitionedRateLimiter.CreateChained(
         PartitionedRateLimiter.Create<HttpContext, string>(ctx => ctx.IsPublicDemo()
-            ? PerMinute(ctx, ClientAddress(ctx), "RateLimiting:DemoPermitLimit", 300)
+            ? PerMinute(ctx, ctx.GetClientAddress(), "RateLimiting:DemoPermitLimit", 300)
             : RateLimitPartition.GetNoLimiter(string.Empty)),
-        OpenDemoPages(ClientAddress, "RateLimiting:DemoOpenPagesPerAddress", 20),
+        OpenDemoPages(ctx => ctx.GetClientAddress(), "RateLimiting:DemoOpenPagesPerAddress", 20),
         OpenDemoPages(_ => "all", "RateLimiting:DemoOpenPages", 100));
 
     static PartitionedRateLimiter<HttpContext> OpenDemoPages(Func<HttpContext, string> key, string limitSetting, int defaultLimit)
@@ -358,24 +380,13 @@ builder.Services.AddRateLimiter(o =>
             return RateLimitPartition.GetConcurrencyLimiter(key(ctx), _ => new ConcurrencyLimiterOptions { PermitLimit = limit });
         });
 
-    static string ClientAddress(HttpContext ctx)
-    {
-        var address = ctx.Connection.RemoteIpAddress;
-        if (address is { IsIPv4MappedToIPv6: true })
-        {
-            address = address.MapToIPv4();
-        }
-
-        // One IPv6 customer usually controls a whole /64, so single addresses would not limit anything.
-        return address is { AddressFamily: System.Net.Sockets.AddressFamily.InterNetworkV6 }
-            ? Convert.ToHexString(address.GetAddressBytes(), 0, 8)
-            : address?.ToString() ?? "unknown";
-    }
-
     static RateLimitPartition<string> PerMinute(HttpContext ctx, string key, string limitSetting, int defaultLimit)
+        => Fixed(ctx, key, limitSetting, defaultLimit, TimeSpan.FromMinutes(1));
+
+    static RateLimitPartition<string> Fixed(HttpContext ctx, string key, string limitSetting, int defaultLimit, TimeSpan window)
     {
         var limit = ctx.RequestServices.GetRequiredService<IConfiguration>().GetValue<int?>(limitSetting) ?? defaultLimit;
-        return RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions { PermitLimit = limit, Window = TimeSpan.FromMinutes(1) });
+        return RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions { PermitLimit = limit, Window = window });
     }
 });
 
@@ -488,6 +499,13 @@ app.UseExceptionHandler(appBuilder =>
                 ? "Authentication is required to access this resource."
                 : "You do not have permission to perform this action.";
             logger.LogWarning(ex, "Permission denied for policy {Policy}.", p.Policy);
+        }
+        else if (ex is SandboxLimitException)
+        {
+            status = StatusCodes.Status409Conflict;
+            title = "Demo limit reached";
+            detail = ex.Message;
+            logger.LogInformation("Demo workspace limit: {Reason}", ex.Message);
         }
         else if (ex is TenantIsolationException or FluentValidation.ValidationException)
         {
@@ -670,6 +688,10 @@ app.Use(async (ctx, next) =>
             await PublicDemo.EndSessionsAsync(db, DateTime.UtcNow);
         }
 
+        // Workspaces that ran out while the application was down, or all of them when they are no longer offered.
+        await scope.ServiceProvider.GetRequiredService<SandboxWorkspaceService>()
+            .CleanUpAsync(everything: !app.Services.GetRequiredService<IOptions<DemoOptions>>().Value.OffersSandbox);
+
         // Keeping post-build ensure as no-op if already created
         try
         {
@@ -793,9 +815,10 @@ app.MapPost("/auth/login", async (HttpContext ctx, IAntiforgery antiforgery, Use
 }).AllowAnonymous().RequireRateLimiting("auth"); // Form posts include antiforgery token from the page
 
 // Entry to the public demo: a session of its own for every visitor, without a password and only on the demo host
-app.MapPost("/auth/demo", async (HttpContext ctx, IAntiforgery antiforgery, UserManager<IdentityUser> users, SignInManager<IdentityUser> signIn, ITenantContextAccessor tenantContextAccessor, UserSessionService sessions, CrmDbContext db) =>
+app.MapPost("/auth/demo", async (HttpContext ctx, IAntiforgery antiforgery, UserManager<IdentityUser> users, SignInManager<IdentityUser> signIn, UserSessionService sessions, SandboxWorkspaceService workspaces, CrmDbContext db) =>
 {
-    if (!ctx.IsPublicDemo() || tenantContextAccessor.Current is not { } tenantContext)
+    // The tenant of the host: a visitor who comes from a workspace of their own has another active one.
+    if (!ctx.IsPublicDemo() || ctx.Items[TenantContextKeys.Context] is not TenantContext tenantContext)
     {
         return Results.NotFound();
     }
@@ -814,6 +837,8 @@ app.MapPost("/auth/demo", async (HttpContext ctx, IAntiforgery antiforgery, User
         return Results.NotFound();
     }
 
+    await EndWorkspaceAsync(ctx, workspaces);
+
     // Visitors rarely sign out, so their sessions are removed as soon as the cookies have expired.
     var now = DateTimeOffset.UtcNow;
     await PublicDemo.EndSessionsAsync(db, now.UtcDateTime - DemoTenant.SessionLifetime, ctx.RequestAborted);
@@ -822,8 +847,44 @@ app.MapPost("/auth/demo", async (HttpContext ctx, IAntiforgery antiforgery, User
     return Results.Redirect("/");
 }).AllowAnonymous().RequireRateLimiting("auth");
 
+// Entry to the interactive demo: a temporary workspace that only this visitor can use
+app.MapPost("/auth/sandbox", async (HttpContext ctx, IAntiforgery antiforgery, SignInManager<IdentityUser> signIn, UserSessionService sessions, SandboxWorkspaceService workspaces, IOptions<DemoOptions> demo) =>
+{
+    if (!ctx.IsPublicDemo() || !demo.Value.OffersSandbox)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        await antiforgery.ValidateRequestAsync(ctx);
+    }
+    catch (AntiforgeryValidationException)
+    {
+        return Results.BadRequest("Invalid request. Please refresh the page and try again.");
+    }
+
+    // The form carries one wish and nothing else: to replace the current workspace. Who the visitor is and which
+    // workspace they get is decided here.
+    var form = await ctx.Request.ReadFormAsync();
+    if (ctx.User.HasClaim(c => c.Type == TenantClaims.SandboxExpires) && form["fresh"] != "1")
+    {
+        return Results.Redirect("/");
+    }
+
+    var start = await workspaces.StartAsync(ctx.GetClientKey(), CurrentWorkspace(ctx), ctx.RequestAborted);
+    if (!start.Succeeded)
+    {
+        return Results.Redirect(start.Refusal == SandboxRefusal.Full ? "/welcome?r=full" : "/welcome?r=many");
+    }
+
+    var properties = new AuthenticationProperties { IsPersistent = false, AllowRefresh = false, ExpiresUtc = new DateTimeOffset(start.ExpiresAtUtc) };
+    await StartWebSessionAsync(ctx, start.Visitor, start.Tenant, properties, signIn, sessions);
+    return Results.Redirect("/");
+}).AllowAnonymous().RequireRateLimiting("sandbox");
+
 // Logout (HTML form) endpoint — cookie sign-out
-app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, SignInManager<IdentityUser> signIn, UserSessionService sessions) =>
+app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, SignInManager<IdentityUser> signIn, UserSessionService sessions, SandboxWorkspaceService workspaces) =>
 {
     try
     {
@@ -840,6 +901,7 @@ app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, Si
         await sessions.RevokeAsync(sessionId, ctx.Connection.RemoteIpAddress?.ToString());
     }
 
+    await EndWorkspaceAsync(ctx, workspaces);
     await signIn.SignOutAsync();
     return Results.Redirect(ctx.IsPublicDemo() ? "/welcome" : "/login");
 }).AllowAnonymous();
@@ -947,7 +1009,7 @@ app.MapPost("/api/auth/refresh", async (
 }).AllowAnonymous().RequireRateLimiting("auth");
 
 // Logout endpoint: ends the session of the presented token, not the user's other devices
-app.MapPost("/api/auth/logout", async (LogoutRequest req, UserSessionService sessions, HttpContext ctx) =>
+app.MapPost("/api/auth/logout", async (LogoutRequest req, UserSessionService sessions, SandboxWorkspaceService workspaces, HttpContext ctx) =>
 {
     if (UserSessionService.GetSessionId(ctx.User) is not Guid sessionId)
     {
@@ -955,6 +1017,7 @@ app.MapPost("/api/auth/logout", async (LogoutRequest req, UserSessionService ses
     }
 
     await sessions.RevokeAsync(sessionId, ctx.Connection.RemoteIpAddress?.ToString());
+    await EndWorkspaceAsync(ctx, workspaces);
     return Results.NoContent();
 }).RequireAuthorization();
 
@@ -1193,6 +1256,23 @@ static bool IsPageConnection(PathString path)
 
 static bool IsHealthProbe(HttpContext ctx)
     => ctx.Request.Path.StartsWithSegments("/health") || ctx.Request.Path.StartsWithSegments("/api/health");
+
+// Leaving a temporary demo workspace deletes it. For every other user this does nothing.
+static async Task EndWorkspaceAsync(HttpContext ctx, SandboxWorkspaceService workspaces)
+{
+    if (CurrentWorkspace(ctx) is { } workspace)
+    {
+        await workspaces.EndAsync(workspace.TenantId, workspace.UserId);
+    }
+}
+
+// The session check of this request has found it in the database.
+static (Guid TenantId, string UserId)? CurrentWorkspace(HttpContext ctx)
+    => ctx.User.HasClaim(c => c.Type == TenantClaims.SandboxExpires)
+        && ctx.User.GetActiveTenantId() is Guid tenantId
+        && ctx.User.FindFirstValue(ClaimTypes.NameIdentifier) is { } userId
+        ? (tenantId, userId)
+        : null;
 
 static async Task StartWebSessionAsync(HttpContext ctx, IdentityUser user, TenantContext tenant, AuthenticationProperties properties, SignInManager<IdentityUser> signIn, UserSessionService sessions)
 {

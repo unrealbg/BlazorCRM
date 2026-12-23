@@ -15,7 +15,7 @@ namespace Crm.Infrastructure.Seeding
     public static class PublicDemo
     {
         // Invented colleagues who own the records. Like the visitor account they have no password, so nobody can sign in as them.
-        private static readonly (string Key, string Name)[] Colleagues = [("nora", "Nora Fieldstone"), ("idris", "Idris Valemont"), ("mina", "Mina Hartwell")];
+        internal static readonly (string Key, string Name)[] Colleagues = [("nora", "Nora Fieldstone"), ("idris", "Idris Valemont"), ("mina", "Mina Hartwell")];
 
         /// <summary>
         /// Brings the demo to its known state for the given day: adds what is missing, moves the dates and

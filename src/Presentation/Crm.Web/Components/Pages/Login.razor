@@ -41,7 +41,7 @@
     if (HttpContext.IsPublicDemo())
     {
       // Nobody signs in to the demo with a password.
-      Nav.NavigateTo("/welcome");
+      Nav.NavigateTo(HttpContext.Request.Query["ended"] == "1" ? "/welcome?r=ended" : "/welcome");
     }
   }
 }

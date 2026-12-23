@@ -73,6 +73,27 @@ namespace Crm.Web.Tests.Security
         }
 
         [Theory]
+        [InlineData("Enabled", "true", "false", "needs Demo:Enabled")]
+        [InlineData("LifetimeMinutes", "0", "true", "between 5 and 240")]
+        [InlineData("LifetimeMinutes", "100000", "true", "between 5 and 240")]
+        [InlineData("MaxWorkspaces", "1000000", "true", "between 1 and 100")]
+        [InlineData("MaxWorkspacesPerAddress", "0", "true", "between 1 and 100")]
+        [InlineData("MaxRecords", "100", "true", "between 150 and 5000")]
+        [InlineData("MaxChanges", "-1", "true", "between 10 and 20000")]
+        [InlineData("MaxTextLength", "10", "true", "between 1000 and 10000")]
+        [InlineData("MaxFiles", "5000", "true", "between 1 and 100")]
+        [InlineData("MaxFileBytes", "0", "true", "between 1024 and")]
+        [InlineData("MaxTotalFileBytes", "0", "true", "between 1024 and")]
+        public void Demo_Workspaces_Need_The_Demo_And_Sensible_Limits(string name, string value, string demo, string expected)
+        {
+            var error = Assert.Single(Errors(("Demo:Enabled", demo), ("Demo:Sandbox:Enabled", "true"), ($"Demo:Sandbox:{name}", value)));
+
+            Assert.StartsWith($"Demo:Sandbox:{name} ", error, StringComparison.Ordinal);
+            Assert.Contains(expected, error, StringComparison.Ordinal);
+            Assert.Empty(Errors(("Demo:Enabled", "true"), ("Demo:Sandbox:Enabled", "true")));
+        }
+
+        [Theory]
         [InlineData(null, 30)]
         [InlineData("5", 5)]
         [InlineData("0", 5)] // an open page would otherwise check without a pause

@@ -6,7 +6,7 @@ set -euo pipefail
 [ ! -e "$SECRETS_DIR" ] || { echo "$SECRETS_DIR already exists. Nothing was changed." >&2; exit 1; }
 mkdir -p "$SECRETS_DIR"
 # The containers read these as ordinary users, whatever umask the repository was cloned with. They hold no secrets.
-chmod a+rX db db/* Caddyfile
+chmod a+rX db db/* Caddyfile Caddyfile.host-proxy
 
 for instance in demo private; do
   app_password=$(openssl rand -hex 24)

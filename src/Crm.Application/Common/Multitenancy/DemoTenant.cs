@@ -25,5 +25,10 @@ namespace Crm.Application.Common.Multitenancy
         public bool Enabled { get; set; }
 
         public string TenantSlug { get; set; } = "showcase";
+
+        public SandboxOptions Sandbox { get; set; } = new();
+
+        /// <summary>Workspaces are part of the public demo, so they never exist without it.</summary>
+        public bool OffersSandbox => Enabled && Sandbox.Enabled;
     }
 }

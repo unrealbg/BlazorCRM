@@ -13,6 +13,12 @@ namespace Crm.Application.Notifications
         /// </summary>
         Task PublishAsync(Guid tenantId, string? userId, string title, string message, string severity = "Info", CancellationToken ct = default);
 
+        /// <summary>Like PublishAsync, but does nothing while a notification with the same key is still stored.</summary>
+        Task PublishOnceAsync(Guid tenantId, string? userId, string key, string title, string message, string severity = "Info", CancellationToken ct = default);
+
+        /// <summary>Drops everything that is stored for a tenant that no longer exists.</summary>
+        void Forget(Guid tenantId);
+
         Task<IReadOnlyList<NotificationItem>> GetRecentAsync(NotificationAudience audience, int take = 20, CancellationToken ct = default);
 
         Task MarkAsReadAsync(NotificationAudience audience, Guid id, CancellationToken ct = default);

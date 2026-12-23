@@ -21,7 +21,7 @@ namespace Crm.Infrastructure.Identity
         protected override async Task<ClaimsIdentity> GenerateClaimsAsync(IdentityUser user)
         {
             var identity = await base.GenerateClaimsAsync(user);
-            foreach (var claim in identity.Claims.Where(c => TenantClaims.IsTenantClaim(c.Type) || c.Type == UserSessionService.SessionClaim).ToList())
+            foreach (var claim in identity.Claims.Where(c => TenantClaims.IsTenantClaim(c.Type) || c.Type is UserSessionService.SessionClaim or TenantClaims.SandboxExpires).ToList())
             {
                 identity.RemoveClaim(claim);
             }

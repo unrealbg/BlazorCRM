@@ -1,0 +1,12 @@
+<button type="button" class="btn" @onclick="() => _confirm.Show()">Delete</button>
+<ConfirmModal @ref="_confirm" Title="@($"Delete {Kind}")" Message="@($"Delete this {Kind} and its files? This cannot be undone.")" ConfirmText="Delete" OnConfirmed="OnConfirmed" />
+
+@code {
+  [Parameter, EditorRequired]
+  public string Kind { get; set; } = string.Empty;
+
+  [Parameter, EditorRequired]
+  public EventCallback OnConfirmed { get; set; }
+
+  private ConfirmModal _confirm = default!;
+}

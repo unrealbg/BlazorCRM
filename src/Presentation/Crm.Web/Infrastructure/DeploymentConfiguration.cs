@@ -119,6 +119,7 @@ namespace Crm.Web.Infrastructure
                 errors.Add("Demo:TenantSlug must differ from Tenancy:DefaultTenantSlug, the tenant of the administrator.");
             }
 
+            CheckSandbox(configuration, errors);
             CheckReverseProxy(configuration, errors);
             return errors;
         }
@@ -176,6 +177,40 @@ namespace Crm.Web.Infrastructure
             catch (ArgumentException)
             {
                 errors.Add($"{Name} is not a valid PostgreSQL connection string.");
+            }
+        }
+
+        private static void CheckSandbox(IConfiguration configuration, List<string> errors)
+        {
+            const string Section = $"{DemoOptions.Section}:{nameof(DemoOptions.Sandbox)}";
+            var sandbox = new SandboxOptions();
+            configuration.GetSection(Section).Bind(sandbox);
+            if (!sandbox.Enabled)
+            {
+                return;
+            }
+
+            if (!configuration.GetValue<bool>("Demo:Enabled"))
+            {
+                errors.Add($"{Section}:Enabled needs Demo:Enabled. Never switch it on in an instance with real data.");
+            }
+
+            Range(nameof(sandbox.LifetimeMinutes), sandbox.LifetimeMinutes, 5, 240);
+            Range(nameof(sandbox.MaxWorkspaces), sandbox.MaxWorkspaces, 1, 100);
+            Range(nameof(sandbox.MaxWorkspacesPerAddress), sandbox.MaxWorkspacesPerAddress, 1, 100);
+            Range(nameof(sandbox.MaxRecords), sandbox.MaxRecords, 150, 5000);
+            Range(nameof(sandbox.MaxChanges), sandbox.MaxChanges, 10, 20_000);
+            Range(nameof(sandbox.MaxTextLength), sandbox.MaxTextLength, 1000, 10_000);
+            Range(nameof(sandbox.MaxFiles), sandbox.MaxFiles, 1, 100);
+            Range(nameof(sandbox.MaxFileBytes), sandbox.MaxFileBytes, 1024, 10 * 1024 * 1024);
+            Range(nameof(sandbox.MaxTotalFileBytes), sandbox.MaxTotalFileBytes, 1024, 100 * 1024 * 1024);
+
+            void Range(string name, long value, long min, long max)
+            {
+                if (value < min || value > max)
+                {
+                    errors.Add($"{Section}:{name} must be between {min} and {max}.");
+                }
             }
         }
 

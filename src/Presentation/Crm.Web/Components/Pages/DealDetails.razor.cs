@@ -35,6 +35,9 @@ namespace Crm.Web.Components.Pages
         [Inject]
         RecordLinks Links { get; set; } = default!;
 
+        [Inject]
+        NavigationManager Nav { get; set; } = default!;
+
         Deal? _deal;
         bool _loading = true;
         List<Attachment> _attachments = new();
@@ -90,7 +93,7 @@ namespace Crm.Web.Components.Pages
             {
                 await Attachments.UploadAsync(stream, file.Name, file.ContentType ?? "application/octet-stream", RelatedToType.Deal, Id);
             }
-            catch (AttachmentStorageException ex)
+            catch (Exception ex) when (ex is AttachmentStorageException or SandboxLimitException)
             {
                 await Js.InvokeVoidAsync("showToast", ex.Message, "error");
                 return;
@@ -115,6 +118,18 @@ namespace Crm.Web.Components.Pages
             await Attachments.DeleteAsync(_pendingAttachmentId);
             _pendingAttachmentId = Guid.Empty;
             _attachments = (await Attachments.GetForAsync(RelatedToType.Deal, Id)).ToList();
+        }
+
+        private async Task DeleteAsync()
+        {
+            // They cannot be reached without the record. Read again: another tab may have added some.
+            foreach (var file in (await Attachments.GetForAsync(RelatedToType.Deal, Id)).ToList())
+            {
+                await Attachments.DeleteAsync(file.Id);
+            }
+
+            await Deals.DeleteAsync(Id);
+            Nav.NavigateTo("/deals");
         }
 
         private async Task SaveAsync()

@@ -120,6 +120,10 @@ namespace Crm.Web.Tests.Postgres
         public Task<(HttpClient Client, HttpResponseMessage Response, string Cookies)> TryDemoAsync()
             => EnterAsync(Anonymous(DemoSlug), "/welcome", "/auth/demo", []);
 
+        /// <summary>Starts a temporary workspace with the button of the landing page.</summary>
+        public Task<(HttpClient Client, HttpResponseMessage Response, string Cookies)> TrySandboxAsync()
+            => EnterAsync(Anonymous(DemoSlug), "/welcome", "/auth/sandbox", []);
+
         private static async Task<(HttpClient Client, HttpResponseMessage Response, string Cookies)> EnterAsync(HttpClient client, string page, string action, Dictionary<string, string> form)
         {
             var html = await client.GetStringAsync(page);

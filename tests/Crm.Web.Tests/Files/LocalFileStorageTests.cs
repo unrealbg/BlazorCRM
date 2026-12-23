@@ -61,6 +61,36 @@ namespace Crm.Web.Tests.Files
             Assert.Empty(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories));
         }
 
+        [Fact]
+        public async Task A_Smaller_Limit_Applies_To_One_Upload_And_A_Larger_One_Does_Not()
+        {
+            var storage = CreateStorage(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), maxBytes: 100);
+            Task<string> SaveAsync(int size, long? limit) => storage.SaveAsync(new MemoryStream(new byte[size]), "note.txt", "text/plain", Guid.NewGuid(), "demo", CancellationToken.None, limit);
+
+            await SaveAsync(50, 50);
+            await Assert.ThrowsAsync<AttachmentStorageException>(() => SaveAsync(51, 50));
+            await Assert.ThrowsAsync<AttachmentStorageException>(() => SaveAsync(101, 1000));
+        }
+
+        /// <summary>Every name that is tried here leads into the folder of this test, so even a broken check could not harm anything else.</summary>
+        [Fact]
+        public async Task A_Tenant_Folder_Is_Named_Directly_Below_The_Root()
+        {
+            var storage = CreateStorage(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+            await storage.SaveAsync(new MemoryStream([1]), "a.txt", "text/plain", Guid.NewGuid(), "one", CancellationToken.None);
+            await storage.SaveAsync(new MemoryStream([1]), "b.txt", "text/plain", Guid.NewGuid(), "two", CancellationToken.None);
+
+            foreach (var name in new[] { ".", $"two/{DateTime.UtcNow.Year}" })
+            {
+                await Assert.ThrowsAsync<AttachmentStorageException>(() => storage.DeleteFolderAsync(name, CancellationToken.None));
+            }
+
+            await storage.DeleteFolderAsync("one", CancellationToken.None);
+            await storage.DeleteFolderAsync("one", CancellationToken.None);
+
+            Assert.Equal(["two"], storage.GetFolders());
+        }
+
         /// <summary>Hides the length, as a network stream does, so the limit is only found while copying.</summary>
         private sealed class NonSeekableStream(byte[] content) : MemoryStream(content)
         {

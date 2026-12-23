@@ -390,7 +390,7 @@ namespace Crm.Web.Tests.Postgres
                 .Where(f => File.ReadAllText(f).Contains(nameof(SystemTenantProvider), StringComparison.Ordinal))
                 .Select(Path.GetFileName)
                 .Order();
-            Assert.Equal(["CrmDbContext.cs", "DemoDataSeeder.cs", "IdentitySeeder.cs", "PublicDemo.cs", "SystemTenantProvider.cs"], users);
+            Assert.Equal(["CrmDbContext.cs", "DemoDataSeeder.cs", "IdentitySeeder.cs", "PublicDemo.cs", "SandboxWorkspaceService.cs", "SystemTenantProvider.cs"], users);
 
             await using var scope = App.Services.CreateAsyncScope();
             Assert.IsNotType<SystemTenantProvider>(scope.ServiceProvider.GetRequiredService<ITenantProvider>());

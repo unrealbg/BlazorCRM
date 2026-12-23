@@ -1,15 +1,20 @@
 namespace Crm.Infrastructure.Services
 {
+    using System.Collections.Concurrent;
+    using Crm.Application.Common.Multitenancy;
     using Crm.Application.Services;
     using Crm.Application.Files;
     using Crm.Application.Security;
     using Crm.Domain.Entities;
     using Crm.Domain.Enums;
     using Crm.Infrastructure.Persistence;
+    using Crm.Infrastructure.Sandbox;
     using Microsoft.EntityFrameworkCore;
 
     public class EfAttachmentService : IAttachmentService
     {
+        private static readonly ConcurrentDictionary<Guid, byte> SandboxUploads = new();
+
         private readonly IDbContextFactory<CrmDbContext> _contexts;
         private readonly IFileStorage _storage;
         private readonly Crm.Application.Common.Multitenancy.ITenantProvider _tenant;
@@ -26,15 +31,49 @@ namespace Crm.Infrastructure.Services
         public async Task<Attachment> UploadAsync(Stream content, string fileName, string contentType, RelatedToType relatedTo, Guid? relatedId, CancellationToken ct = default)
         {
             // Before the content is stored; saving the record checks again.
-            await _authorizer.EnsureAsync([Permissions.Attachments_Write], ct);
+            var sandbox = await _authorizer.EnsureAsync([Permissions.Attachments_Write], ct);
+            if (sandbox is null)
+            {
+                return await StoreAsync(content, fileName, contentType, relatedTo, relatedId, null, ct);
+            }
 
+            // One upload at a time, so that a demo workspace never has more than one unfinished file on the disk.
+            if (!SandboxUploads.TryAdd(sandbox.TenantId, 0))
+            {
+                throw new SandboxLimitException("The demo accepts one upload at a time. Wait until the current one is finished.");
+            }
+
+            try
+            {
+                return await StoreAsync(content, fileName, contentType, relatedTo, relatedId, sandbox.Limits, ct);
+            }
+            finally
+            {
+                SandboxUploads.TryRemove(sandbox.TenantId, out _);
+            }
+        }
+
+        private async Task<Attachment> StoreAsync(Stream content, string fileName, string contentType, RelatedToType relatedTo, Guid? relatedId, SandboxOptions? limits, CancellationToken ct)
+        {
             await using var db = _contexts.CreateDbContext();
+            long? maxBytes = null;
+            if (limits is not null)
+            {
+                var room = await SandboxWriteGuard.GetFileRoomAsync(db, limits, ct);
+                if (room.Files <= 0 || room.Bytes <= 0)
+                {
+                    throw SandboxWriteGuard.FilesAreFull(limits);
+                }
+
+                maxBytes = Math.Min(limits.MaxFileBytes, room.Bytes);
+            }
+
             var tenantSlug = await db.Tenants.AsNoTracking()
                 .Where(t => t.Id == _tenant.TenantId)
                 .Select(t => t.Slug)
                 .FirstOrDefaultAsync(ct);
 
-            var path = await _storage.SaveAsync(content, fileName, contentType, _tenant.TenantId, tenantSlug ?? string.Empty, ct);
+            var path = await _storage.SaveAsync(content, fileName, contentType, _tenant.TenantId, tenantSlug ?? string.Empty, ct, maxBytes);
             long size;
             await using (var saved = await _storage.OpenReadAsync(path, ct))
             {

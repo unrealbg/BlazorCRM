@@ -13,7 +13,10 @@ else
   <div class="page-head">
     <h1>@_task.Title</h1>
     <AuthorizeView Policy="@Permissions.Tasks_Write">
-      <button type="button" class="btn" @onclick="() => _editModal.Show()">Edit</button>
+      <div class="actions">
+        <button type="button" class="btn" @onclick="() => _editModal.Show()">Edit</button>
+        <DeleteRecord Kind="task" OnConfirmed="DeleteAsync" />
+      </div>
     </AuthorizeView>
   </div>
 

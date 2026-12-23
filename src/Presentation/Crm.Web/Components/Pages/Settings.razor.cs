@@ -5,13 +5,20 @@ namespace Crm.Web.Components.Pages
 
     using System.Threading.Tasks;
 
-    public partial class Settings
+    public partial class Settings : IDisposable
     {
         [Inject] 
         IJSRuntime JS { get; set; } = default!;
 
         [Inject] 
         Crm.Web.Services.ThemeState Theme { get; set; } = default!;
+
+        // The browser reports its theme only after the first render.
+        protected override void OnInitialized() => Theme.OnChange += OnThemeChanged;
+
+        private void OnThemeChanged() => InvokeAsync(StateHasChanged);
+
+        public void Dispose() => Theme.OnChange -= OnThemeChanged;
 
         async Task ToggleTheme()
         {

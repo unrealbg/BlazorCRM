@@ -1,6 +1,5 @@
 @rendermode InteractiveServer
 @implements IDisposable
-@using Crm.Application.Common.Multitenancy
 
 <CascadingAuthenticationState>
   <a class="skip-link" href="#main" data-skip>Skip to content</a>
@@ -29,13 +28,7 @@
 
     <div class="app-body">
       <AuthorizeView Context="auth">
-        @if (auth.User.GetActiveTenantId() == DemoTenant.Id)
-        {
-          <div class="demo-bar" role="note">
-            <Icon Name="lock" />
-            <span><strong>Read-only demo.</strong> <span class="wide-only">All people and companies are invented, and nothing can be changed.</span></span>
-          </div>
-        }
+        <DemoBar User="auth.User" />
       </AuthorizeView>
       <HeaderBar />
       <main id="main" class="content" tabindex="-1">

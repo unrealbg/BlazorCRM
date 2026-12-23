@@ -27,6 +27,9 @@ namespace Crm.Web.Components.Pages
         [Inject]
         RecordLinks Links { get; set; } = default!;
 
+        [Inject]
+        NavigationManager Nav { get; set; } = default!;
+
         TaskItem? _task;
         RecordLink? _related;
         string _owner = string.Empty;
@@ -64,6 +67,12 @@ namespace Crm.Web.Components.Pages
             _dueLocal = _task.DueAt?.ToLocalTime();
             _related = (await Links.FindAsync([_task.RelatedId])).Values.FirstOrDefault();
             _owner = _task.OwnerId is null ? "Unassigned" : (await UserDirectory.GetUsersAsync()).FirstOrDefault(u => u.Id == _task.OwnerId.ToString())?.DisplayName ?? "Former user";
+        }
+
+        private async Task DeleteAsync()
+        {
+            await Service.DeleteAsync(Id);
+            Nav.NavigateTo("/tasks");
         }
 
         private async Task SaveAsync()

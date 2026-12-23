@@ -9,6 +9,7 @@ namespace Crm.Infrastructure.Persistence
     using Crm.Infrastructure.Auditing;
     using Crm.Infrastructure.Identity;
     using Crm.Infrastructure.Multitenancy;
+    using Crm.Infrastructure.Sandbox;
     using Crm.Infrastructure.Security;
     using Microsoft.AspNetCore.Identity;
     using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -60,6 +61,8 @@ namespace Crm.Infrastructure.Persistence
 
         public DbSet<UserSession> UserSessions => Set<UserSession>();
 
+        public DbSet<SandboxWorkspace> SandboxWorkspaces => Set<SandboxWorkspace>();
+
         protected override void OnModelCreating(ModelBuilder builder)
         {
             base.OnModelCreating(builder);
@@ -94,6 +97,16 @@ namespace Crm.Infrastructure.Persistence
                 b.HasIndex(x => x.Slug).IsUnique();
             });
 
+            builder.Entity<SandboxWorkspace>(b =>
+            {
+                b.HasKey(x => x.TenantId);
+                b.Property(x => x.TenantId).ValueGeneratedNever();
+                b.Property(x => x.UserId).IsRequired();
+                b.Property(x => x.ClientKey).IsRequired().HasMaxLength(64);
+            });
+
+            // Tenant data is visible to its own tenant only. The second half closes a temporary demo workspace the
+            // moment its time is up, also for circuits that are already open; other tenants have no such row.
             builder.Entity<Company>(b =>
             {
                 b.Property(x => x.Name).IsRequired().HasMaxLength(200);
@@ -116,7 +129,7 @@ namespace Crm.Infrastructure.Persistence
                 {
                     b.Ignore("SearchVector");
                 }
-                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId);
+                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId && !SandboxWorkspaces.Any(w => w.TenantId == _tenantProvider.TenantId && (w.EndedAtUtc != null || w.ExpiresAtUtc <= DateTime.UtcNow)));
             });
 
             builder.Entity<Contact>(b =>
@@ -142,20 +155,20 @@ namespace Crm.Infrastructure.Persistence
                 {
                     b.Ignore("SearchVector");
                 }
-                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId);
+                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId && !SandboxWorkspaces.Any(w => w.TenantId == _tenantProvider.TenantId && (w.EndedAtUtc != null || w.ExpiresAtUtc <= DateTime.UtcNow)));
             });
 
             builder.Entity<Pipeline>(b =>
             {
                 b.Property(x => x.Name).IsRequired().HasMaxLength(100);
-                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId);
+                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId && !SandboxWorkspaces.Any(w => w.TenantId == _tenantProvider.TenantId && (w.EndedAtUtc != null || w.ExpiresAtUtc <= DateTime.UtcNow)));
             });
 
             builder.Entity<Stage>(b =>
             {
                 b.Property(x => x.Name).IsRequired().HasMaxLength(100);
                 b.HasIndex(x => new { x.PipelineId, x.Order }).IsUnique();
-                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId);
+                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId && !SandboxWorkspaces.Any(w => w.TenantId == _tenantProvider.TenantId && (w.EndedAtUtc != null || w.ExpiresAtUtc <= DateTime.UtcNow)));
             });
 
             builder.Entity<Deal>(b =>
@@ -177,7 +190,7 @@ namespace Crm.Infrastructure.Persistence
                 b.HasIndex(x => new { x.TenantId, x.OwnerId });
                 b.HasIndex(x => new { x.TenantId, x.CompanyId });
                 b.HasIndex(x => new { x.TenantId, x.ContactId });
-                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId);
+                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId && !SandboxWorkspaces.Any(w => w.TenantId == _tenantProvider.TenantId && (w.EndedAtUtc != null || w.ExpiresAtUtc <= DateTime.UtcNow)));
             });
 
             builder.Entity<Activity>(b =>
@@ -191,7 +204,7 @@ namespace Crm.Infrastructure.Persistence
                 b.Property(x => x.OwnerId);
                 b.HasIndex(x => new { x.TenantId, x.RelatedId });
                 b.HasIndex(x => new { x.TenantId, x.CreatedAtUtc });
-                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId);
+                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId && !SandboxWorkspaces.Any(w => w.TenantId == _tenantProvider.TenantId && (w.EndedAtUtc != null || w.ExpiresAtUtc <= DateTime.UtcNow)));
             });
 
             builder.Entity<TaskItem>(b =>
@@ -199,13 +212,13 @@ namespace Crm.Infrastructure.Persistence
                 b.Property(x => x.Title).IsRequired().HasMaxLength(200);
                 b.HasIndex(x => new { x.TenantId, x.RelatedId });
                 b.HasIndex(x => new { x.TenantId, x.CreatedAtUtc });
-                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId);
+                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId && !SandboxWorkspaces.Any(w => w.TenantId == _tenantProvider.TenantId && (w.EndedAtUtc != null || w.ExpiresAtUtc <= DateTime.UtcNow)));
             });
 
             builder.Entity<Attachment>(b =>
             {
                 b.HasIndex(x => new { x.TenantId, x.RelatedTo, x.RelatedId });
-                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId);
+                b.HasQueryFilter(e => e.TenantId == _tenantProvider.TenantId && !SandboxWorkspaces.Any(w => w.TenantId == _tenantProvider.TenantId && (w.EndedAtUtc != null || w.ExpiresAtUtc <= DateTime.UtcNow)));
             });
 
             builder.Entity<Team>(b =>
@@ -263,17 +276,17 @@ namespace Crm.Infrastructure.Persistence
         /// Refuses changes to tenant data unless the current user may make them now, or this context was
         /// created explicitly for the system. A context that cannot check refuses as well.
         /// </summary>
-        private async Task AuthorizeAsync(CancellationToken ct)
+        private async Task<SandboxGrant?> AuthorizeAsync(CancellationToken ct)
         {
             if (_tenantProvider is SystemTenantProvider)
             {
-                return;
+                return null;
             }
 
             var required = TenantWritePermissions.For(ChangeTracker);
             if (required.Count == 0)
             {
-                return;
+                return null;
             }
 
             if (_authorizer is null)
@@ -281,7 +294,7 @@ namespace Crm.Infrastructure.Persistence
                 throw new PermissionDeniedException(string.Join(", ", required), isAuthenticated: false);
             }
 
-            await _authorizer.EnsureAsync(required, ct);
+            return await _authorizer.EnsureAsync(required, ct);
         }
 
         public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -300,7 +313,27 @@ namespace Crm.Infrastructure.Persistence
         public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
         {
             EnsureMembershipsAreNotRewritten();
-            await AuthorizeAsync(cancellationToken);
+            if (await AuthorizeAsync(cancellationToken) is not { } sandbox)
+            {
+                return await SaveCheckedAsync(acceptAllChangesOnSuccess, cancellationToken);
+            }
+
+            // The lock on the workspace lasts until the commit. Its changes are saved one after another, which keeps
+            // the limits exact, and cleanup cannot start in the middle of one.
+            using var place = await SandboxWriteGuard.EnterAsync(sandbox.TenantId, Database.CurrentTransaction is not null, cancellationToken);
+            await using var transaction = Database.CurrentTransaction is null ? await Database.BeginTransactionAsync(cancellationToken) : null;
+            await SandboxWriteGuard.EnforceAsync(this, sandbox, cancellationToken);
+            var saved = await SaveCheckedAsync(acceptAllChangesOnSuccess, cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            return saved;
+        }
+
+        private async Task<int> SaveCheckedAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken)
+        {
             await TenantWriteGuard.EnforceAsync(this, _tenantProvider.CurrentTenantId, cancellationToken);
 
             foreach (var entry in ChangeTracker.Entries<Crm.Domain.Common.IHasCreatedAt>())

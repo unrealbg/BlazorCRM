@@ -15,7 +15,10 @@ else
       <p class="meta">@_company.Industry</p>
     </div>
     <AuthorizeView Policy="@Permissions.Companies_Write">
-      <button type="button" class="btn" @onclick="() => _editModal.Show()">Edit</button>
+      <div class="actions">
+        <button type="button" class="btn" @onclick="() => _editModal.Show()">Edit</button>
+        <DeleteRecord Kind="company" OnConfirmed="DeleteAsync" />
+      </div>
     </AuthorizeView>
   </div>
 

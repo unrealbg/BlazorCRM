@@ -19,7 +19,16 @@ namespace Crm.Web.Infrastructure
             if (ctx.User.Identity?.IsAuthenticated == true)
             {
                 var claimed = ctx.User.GetActiveTenantId();
-                if (claimed is null || claimed != accessor.Current?.TenantId)
+                if (claimed is Guid workspace && ctx.IsPublicDemo() && ctx.User.HasClaim(c => c.Type == TenantClaims.SandboxExpires))
+                {
+                    // The one exception: on the demo host a visitor works in a workspace of their own. The session check of
+                    // this request found it in the database, open and owned by this user; nothing in the request selects it.
+                    accessor.Current = new TenantContext(
+                        workspace,
+                        ctx.User.FindFirstValue(TenantClaims.TenantSlug) ?? string.Empty,
+                        ctx.User.FindFirstValue(TenantClaims.TenantName) ?? string.Empty);
+                }
+                else if (claimed is null || claimed != accessor.Current?.TenantId)
                 {
                     logger.LogWarning("Rejected credentials of tenant {ClaimedTenantId} on tenant {TenantId}.", claimed, accessor.Current?.TenantId);
                     ctx.User = new ClaimsPrincipal(new ClaimsIdentity());

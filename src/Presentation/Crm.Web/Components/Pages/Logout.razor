@@ -7,11 +7,26 @@
 
 <main class="card public-card">
   <Brand />
-  <h1>Sign out?</h1>
-  <p class="meta">This ends your session on this device.</p>
+  @if (IsWorkspace)
+  {
+    <h1>Leave the demo?</h1>
+    <p class="meta">Your workspace is deleted now, with everything you added to it.</p>
+  }
+  else
+  {
+    <h1>Sign out?</h1>
+    <p class="meta">This ends your session on this device.</p>
+  }
   <form method="post" action="/auth/logout" class="form-actions">
     <AntiforgeryToken />
     <a class="btn" href="/">Cancel</a>
-    <button type="submit" class="btn btn-primary">Sign out</button>
+    <button type="submit" class="btn btn-primary">@(IsWorkspace ? "Leave" : "Sign out")</button>
   </form>
 </main>
+
+@code {
+  [CascadingParameter]
+  HttpContext HttpContext { get; set; } = default!;
+
+  private bool IsWorkspace => HttpContext.User.HasClaim(c => c.Type == Crm.Application.Common.Multitenancy.TenantClaims.SandboxExpires);
+}

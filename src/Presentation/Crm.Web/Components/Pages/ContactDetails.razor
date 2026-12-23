@@ -21,7 +21,10 @@ else
       </p>
     </div>
     <AuthorizeView Policy="@Permissions.Contacts_Write">
-      <button type="button" class="btn" @onclick="() => _editModal.Show()">Edit</button>
+      <div class="actions">
+        <button type="button" class="btn" @onclick="() => _editModal.Show()">Edit</button>
+        <DeleteRecord Kind="contact" OnConfirmed="DeleteAsync" />
+      </div>
     </AuthorizeView>
   </div>
 

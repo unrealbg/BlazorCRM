@@ -1,0 +1,106 @@
+@using System.Globalization
+@using System.Security.Claims
+@using Crm.Application.Common.Multitenancy
+@using Microsoft.Extensions.Options
+@implements IDisposable
+
+@if (_expiresAtUtc is not null)
+{
+  <div class="demo-bar" role="note">
+    <span><strong>Demo workspace</strong> <span class="wide-only">Only you can see it. Change anything you like.</span></span>
+    <span class="num demo-time" title="@($"Closes at {_expiresAtUtc:HH:mm} UTC")">@_remaining left</span>
+    <span class="demo-links"><a href="/welcome">Start over</a><a href="/logout">Leave</a></span>
+  </div>
+}
+else if (User.GetActiveTenantId() == DemoTenant.Id)
+{
+  <div class="demo-bar" role="note">
+    <Icon Name="lock" />
+    <span><strong>Read-only demo.</strong> <span class="wide-only">All people and companies are invented, and nothing can be changed.</span></span>
+    @if (Demo.Value.OffersSandbox)
+    {
+      <span class="demo-links"><a href="/welcome">Get your own workspace</a></span>
+    }
+  </div>
+}
+
+@code {
+  private static readonly TimeSpan WarningTime = TimeSpan.FromMinutes(5);
+
+  [Parameter, EditorRequired]
+  public ClaimsPrincipal User { get; set; } = default!;
+
+  [Inject]
+  IOptions<DemoOptions> Demo { get; set; } = default!;
+
+  [Inject]
+  NavigationManager Nav { get; set; } = default!;
+
+  [Inject]
+  IJSRuntime Js { get; set; } = default!;
+
+  private readonly CancellationTokenSource _disposed = new();
+  private DateTime? _expiresAtUtc;
+  private string _remaining = string.Empty;
+
+  protected override void OnParametersSet()
+  {
+    _expiresAtUtc = DateTime.TryParse(User.FindFirstValue(TenantClaims.SandboxExpires), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var expires) ? expires : null;
+    _remaining = Describe();
+  }
+
+  protected override void OnAfterRender(bool firstRender)
+  {
+    if (firstRender && _expiresAtUtc is not null)
+    {
+      _ = CountDownAsync();
+    }
+  }
+
+  // Only a display: the server closes the workspace on its own, whatever this page does.
+  private async Task CountDownAsync()
+  {
+    var warn = _expiresAtUtc - DateTime.UtcNow > WarningTime;
+    using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+    try
+    {
+      while (await timer.WaitForNextTickAsync(_disposed.Token))
+      {
+        if (_expiresAtUtc <= DateTime.UtcNow)
+        {
+          Nav.NavigateTo("/welcome?r=ended", forceLoad: true);
+          return;
+        }
+
+        if (warn && _expiresAtUtc - DateTime.UtcNow <= WarningTime)
+        {
+          warn = false;
+          await Js.InvokeVoidAsync("showToast", _disposed.Token, "This demo workspace closes in 5 minutes.");
+        }
+
+        var remaining = Describe();
+        if (remaining != _remaining)
+        {
+          _remaining = remaining;
+          StateHasChanged();
+        }
+      }
+    }
+    catch (Exception ex) when (ex is OperationCanceledException or JSDisconnectedException)
+    {
+      // The page was closed.
+    }
+  }
+
+  private string Describe()
+  {
+    var left = (_expiresAtUtc ?? DateTime.UtcNow) - DateTime.UtcNow;
+    return left.TotalSeconds > 60 ? $"{Math.Ceiling(left.TotalMinutes):0} min" : $"{Math.Max(0, Math.Ceiling(left.TotalSeconds)):0} s";
+  }
+
+  public void Dispose()
+  {
+    _disposed.Cancel();
+    _disposed.Dispose();
+  }
+}

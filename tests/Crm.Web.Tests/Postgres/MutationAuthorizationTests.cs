@@ -32,7 +32,7 @@ namespace Crm.Web.Tests.Postgres
 
         // ---- Services, as called by components, commands and API endpoints ----
 
-        private static readonly Dictionary<string, Func<IServiceProvider, Target, Task>> ServiceWrites = new()
+        internal static readonly Dictionary<string, Func<IServiceProvider, Target, Task>> ServiceWrites = new()
         {
             ["ICompanyService.UpsertAsync"] = (s, t) => s.GetRequiredService<ICompanyService>().UpsertAsync(new Company { Id = t.Company.Id, TenantId = t.Company.TenantId, Name = "Changed" }),
             ["ICompanyService.BulkAddTagAsync"] = (s, t) => s.GetRequiredService<ICompanyService>().BulkAddTagAsync([t.Company.Id], "changed"),
@@ -100,7 +100,7 @@ namespace Crm.Web.Tests.Postgres
 
         // ---- Component event handlers ----
 
-        private static readonly Dictionary<string, Func<TestCircuit, Target, Task>> ComponentWrites = new()
+        internal static readonly Dictionary<string, Func<TestCircuit, Target, Task>> ComponentWrites = new()
         {
             ["ActivityEditor: add"] = (c, t) => c.RaiseAsync<ActivityEditor>("SaveAsync", About(t), f => f["_notes"] = "Added"),
             ["ActivityEditor: edit"] = (c, t) => c.RaiseAsync<ActivityEditor>("SaveAsync", About(t), f => (f["_id"], f["_notes"]) = (t.Activity.Id, "Changed")),
@@ -109,16 +109,20 @@ namespace Crm.Web.Tests.Postgres
             ["CompanyDetails: save"] = (c, t) => c.RaiseAsync<CompanyDetails>("SaveAsync", Id(t.Company.Id), f => ((Company)f["_company"]!).Name = "Changed"),
             ["CompanyDetails: upload"] = (c, t) => c.RaiseAsync<CompanyDetails>("OnUpload", Id(t.Company.Id), null, Upload()),
             ["CompanyDetails: delete attachment"] = (c, t) => c.RaiseAsync<CompanyDetails>("ConfirmDeleteAttachmentAsync", Id(t.Company.Id), f => f["_pendingAttachmentId"] = t.Attachment.Id),
+            ["CompanyDetails: delete"] = (c, t) => c.RaiseAsync<CompanyDetails>("DeleteAsync", Id(t.Company.Id)),
             ["ContactDetails: save"] = (c, t) => c.RaiseAsync<ContactDetails>("SaveAsync", Id(t.Contact.Id), f => ((Contact)f["_contact"]!).FirstName = "Changed"),
             ["ContactDetails: upload"] = (c, t) => c.RaiseAsync<ContactDetails>("OnUpload", Id(t.Contact.Id), null, Upload()),
             ["ContactDetails: delete attachment"] = (c, t) => c.RaiseAsync<ContactDetails>("ConfirmDeleteAttachmentAsync", Id(t.Contact.Id), f => f["_pendingAttachmentId"] = t.Attachment.Id),
+            ["ContactDetails: delete"] = (c, t) => c.RaiseAsync<ContactDetails>("DeleteAsync", Id(t.Contact.Id)),
             ["DealDetails: save"] = (c, t) => c.RaiseAsync<DealDetails>("SaveAsync", Id(t.Deal.Id), f => ((Deal)f["_deal"]!).Title = "Changed"),
             ["DealDetails: upload"] = (c, t) => c.RaiseAsync<DealDetails>("OnUpload", Id(t.Deal.Id), null, Upload()),
             ["DealDetails: delete attachment"] = (c, t) => c.RaiseAsync<DealDetails>("ConfirmDeleteAttachmentAsync", Id(t.Deal.Id), f => f["_pendingAttachmentId"] = t.Attachment.Id),
+            ["DealDetails: delete"] = (c, t) => c.RaiseAsync<DealDetails>("DeleteAsync", Id(t.Deal.Id)),
             ["Deals: quick edit"] = (c, t) => c.RaiseAsync<Deals>("SaveQuickEditAsync", null, f => f["_editDeal"] = t.ChangedDeal()),
             ["Deals: Kanban drop"] = (c, t) => c.RaiseAsync<Deals>("OnDropAsync", null, f => f["_draggingDealId"] = t.Deal.Id, t.NextStage.Id),
             ["Deals: mobile move"] = (c, t) => c.RaiseAsync<Deals>("MoveDealToStageMobileAsync", null, null, t.CopyOfDeal(), t.NextStage.Id),
             ["TaskDetails: save"] = (c, t) => c.RaiseAsync<TaskDetails>("SaveAsync", Id(t.Task.Id), f => ((TaskItem)f["_task"]!).Title = "Changed"),
+            ["TaskDetails: delete"] = (c, t) => c.RaiseAsync<TaskDetails>("DeleteAsync", Id(t.Task.Id)),
             ["Tasks: status"] = (c, t) => c.RaiseAsync<Tasks>("ChangeStatus", null, null, t.CopyOfTask(), "Done"),
             ["Tasks: owner"] = (c, t) => c.RaiseAsync<Tasks>("ChangeOwner", null, null, t.CopyOfTask(), t.UserId.ToString()),
             ["QuickCreateModal: company"] = (c, _) => c.RaiseAsync<QuickCreateModal>("Create", null, f => f["Title"] = "Added"),
@@ -130,7 +134,7 @@ namespace Crm.Web.Tests.Postgres
         };
 
         /// <summary>These components show a refusal as a message instead of letting it reach the error boundary.</summary>
-        private static bool ShowsAMessage(string write) => write.StartsWith("QuickCreateModal", StringComparison.Ordinal) || write.StartsWith("MobileQuickAdd", StringComparison.Ordinal);
+        internal static bool ShowsAMessage(string write) => write.StartsWith("QuickCreateModal", StringComparison.Ordinal) || write.StartsWith("MobileQuickAdd", StringComparison.Ordinal);
 
         [Fact]
         public async Task Administrator_Can_Use_Every_Component_Write()
@@ -154,7 +158,7 @@ namespace Crm.Web.Tests.Postgres
 
         // ---- API ----
 
-        private static readonly Dictionary<string, Func<HttpClient, Target, Task<HttpResponseMessage>>> ApiWrites = new()
+        internal static readonly Dictionary<string, Func<HttpClient, Target, Task<HttpResponseMessage>>> ApiWrites = new()
         {
             ["POST /api/companies"] = (c, _) => c.PostAsJsonAsync("/api/companies", new { name = "Added" }),
             ["PUT /api/companies/{id:guid}"] = (c, t) => c.PutAsJsonAsync($"/api/companies/{t.Company.Id}", new { name = "Changed" }),
@@ -365,13 +369,14 @@ namespace Crm.Web.Tests.Postgres
             return refused;
         }
 
-        private Task<Target> NewTargetAsync(Guid? tenantId = null) => App.WithDbAsync(async db =>
+        private Task<Target> NewTargetAsync(Guid? tenantId = null) => NewTargetAsync(App, tenantId ?? data.Alpha.Tenant.Id, "alpha", data.Alpha.AdminId);
+
+        internal static Task<Target> NewTargetAsync(PostgresApp app, Guid tenant, string folder, Guid userId) => app.WithDbAsync(async db =>
         {
-            var tenant = tenantId ?? data.Alpha.Tenant.Id;
             var pipeline = new Pipeline { Id = Guid.NewGuid(), TenantId = tenant, Name = "Target" };
             var stage = new Stage { Id = Guid.NewGuid(), TenantId = tenant, Name = "First", Order = 1, PipelineId = pipeline.Id };
             var company = new Company { Id = Guid.NewGuid(), TenantId = tenant, Name = "Target" };
-            var path = await App.Services.GetRequiredService<IFileStorage>().SaveAsync(Csv("target"), "target.txt", "text/plain", tenant, "alpha", default);
+            var path = await app.Services.GetRequiredService<IFileStorage>().SaveAsync(Csv("target"), "target.txt", "text/plain", tenant, folder, default);
             var target = new Target(
                 company,
                 new Contact { Id = Guid.NewGuid(), TenantId = tenant, FirstName = "Target", LastName = "x" },
@@ -383,35 +388,37 @@ namespace Crm.Web.Tests.Postgres
                 new Activity { Id = Guid.NewGuid(), TenantId = tenant, Notes = "Target" },
                 new TaskItem { Id = Guid.NewGuid(), TenantId = tenant, Title = "Target" },
                 new Attachment { Id = Guid.NewGuid(), TenantId = tenant, FileName = "target.txt", ContentType = "text/plain", BlobRef = path, RelatedTo = RelatedToType.Company, RelatedId = company.Id },
-                data.Alpha.AdminId);
+                userId);
             db.AddRange(target.Company, target.Contact, target.Pipeline, target.EmptyPipeline, target.Stage, target.NextStage, target.Deal, target.Activity, target.Task, target.Attachment);
             await db.SaveChangesAsync();
             return target;
         });
 
-        /// <summary>All tenant data and stored files, as text.</summary>
-        private Task<string> SnapshotAsync() => App.WithDbAsync(async db =>
+        private Task<string> SnapshotAsync() => SnapshotAsync(App, "*");
+
+        /// <summary>All tenant data and stored files, as text; or those of one tenant.</summary>
+        internal static Task<string> SnapshotAsync(PostgresApp app, string folder, Guid? tenant = null) => app.WithDbAsync(async db =>
         {
             async Task<string> Rows<T>(IQueryable<T> rows)
-                where T : class
-                => string.Join('\n', (await rows.IgnoreQueryFilters().AsNoTracking().ToListAsync()).Select(r => JsonSerializer.Serialize(r)).Order(StringComparer.Ordinal));
+                where T : class, Crm.Domain.Common.ITenantOwned
+                => string.Join('\n', (await rows.IgnoreQueryFilters().AsNoTracking().Where(r => tenant == null || r.TenantId == tenant).ToListAsync()).Select(r => JsonSerializer.Serialize(r)).Order(StringComparer.Ordinal));
 
-            var root = App.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>()["Attachments:UploadsRootPath"]!;
+            var root = app.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>()["Attachments:UploadsRootPath"]!;
             return string.Join('\n',
                 await Rows(db.Companies), await Rows(db.Contacts), await Rows(db.Pipelines), await Rows(db.Stages), await Rows(db.Deals),
                 await Rows(db.Activities), await Rows(db.Tasks), await Rows(db.Attachments),
-                string.Join('\n', Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)));
+                string.Join('\n', Directory.EnumerateDirectories(root, folder).SelectMany(d => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories)).Order(StringComparer.Ordinal)));
         });
 
         private static MemoryStream Csv(string text) => new(Encoding.UTF8.GetBytes(text));
 
-        private static Dictionary<string, object?> Id(Guid id) => new() { ["Id"] = id };
+        internal static Dictionary<string, object?> Id(Guid id) => new() { ["Id"] = id };
 
         private static Dictionary<string, object?> About(Target t) => new() { ["RelatedTo"] = RelatedToType.Company, ["RelatedId"] = t.Company.Id };
 
         private static void Set(object form, string property, object value) => form.GetType().GetProperty(property)!.SetValue(form, value);
 
-        private static InputFileChangeEventArgs Upload(string contentType = "text/plain", int size = 10) => new([new BrowserFile(contentType, size)]);
+        internal static InputFileChangeEventArgs Upload(string contentType = "text/plain", int size = 10) => new([new BrowserFile(contentType, size)]);
 
         private sealed class BrowserFile(string contentType, int size) : IBrowserFile
         {
@@ -422,7 +429,7 @@ namespace Crm.Web.Tests.Postgres
             public Stream OpenReadStream(long maxAllowedSize = 512000, CancellationToken cancellationToken = default) => new MemoryStream(new byte[size]);
         }
 
-        private sealed record Target(
+        internal sealed record Target(
             Company Company, Contact Contact, Pipeline Pipeline, Pipeline EmptyPipeline, Stage Stage, Stage NextStage,
             Deal Deal, Activity Activity, TaskItem Task, Attachment Attachment, Guid UserId)
         {

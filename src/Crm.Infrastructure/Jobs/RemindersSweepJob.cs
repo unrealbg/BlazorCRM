@@ -34,7 +34,7 @@ namespace Crm.Infrastructure.Jobs
             // Visitors of the public demo share its account, so they must not share an inbox.
             var tenants = await db.Tenants.AsNoTracking()
                 .Where(t => t.Id != DemoTenant.Id)
-                .Select(t => new { t.Id, t.Slug, t.Name })
+                .Select(t => new { t.Id, t.Slug, t.Name, IsWorkspace = db.SandboxWorkspaces.Any(w => w.TenantId == t.Id) })
                 .ToListAsync();
 
             try
@@ -52,7 +52,7 @@ namespace Crm.Infrastructure.Jobs
                     foreach (var a in dueActivities)
                     {
                         var msg = $"Activity {a.Type} due at {a.DueAt:yyyy-MM-dd HH:mm} (Status: {a.Status})";
-                        await notifier.PublishAsync(tenant.Id, a.OwnerId?.ToString(), "Activity", msg, a.DueAt < now ? "Error" : "Warning");
+                        await RemindAsync(tenant.Id, tenant.IsWorkspace, a.OwnerId, a.Id, a.DueAt!.Value, "Activity", msg);
                         _logger.LogInformation("Reminder published for activity {ActivityId} in tenant {TenantId}.", a.Id, tenant.Id);
                     }
 
@@ -65,14 +65,29 @@ namespace Crm.Infrastructure.Jobs
                     foreach (var t in dueTasks)
                     {
                         var msg = $"Task '{t.Title}' due {t.DueAt:yyyy-MM-dd HH:mm} (Priority: {t.Priority})";
-                        await notifier.PublishAsync(tenant.Id, t.OwnerId?.ToString(), "Task", msg, t.DueAt < now ? "Error" : "Warning");
+                        await RemindAsync(tenant.Id, tenant.IsWorkspace, t.OwnerId, t.Id, t.DueAt!.Value, "Task", msg);
                         _logger.LogInformation("Reminder published for task {TaskId} in tenant {TenantId}.", t.Id, tenant.Id);
+                    }
+
+                    if (tenant.IsWorkspace && !await db.SandboxWorkspaces.AnyAsync(w => w.TenantId == tenant.Id && w.EndedAtUtc == null))
+                    {
+                        // It was deleted in the meantime, and nobody would remove these reminders later.
+                        notifier.Forget(tenant.Id);
                     }
                 }
             }
             finally
             {
                 tenantAccessor.Current = null;
+            }
+
+            // A demo visit is short: there every reminder comes once, and again only when the record is overdue.
+            Task RemindAsync(Guid tenantId, bool once, Guid? ownerId, Guid recordId, DateTime dueAt, string title, string message)
+            {
+                var severity = dueAt < now ? "Error" : "Warning";
+                return once
+                    ? notifier.PublishOnceAsync(tenantId, ownerId?.ToString(), $"{recordId}:{dueAt:O}:{severity}", title, message, severity)
+                    : notifier.PublishAsync(tenantId, ownerId?.ToString(), title, message, severity);
             }
         }
     }

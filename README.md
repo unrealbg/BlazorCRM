@@ -18,7 +18,7 @@ The solution demonstrates real-world practices: CQRS via MediatR, multi-tenancy,
 ## Features
 
 - Dashboard, pipeline board, contacts, companies, tasks, activities and detail pages, for desktop, tablet and phone, light and dark
-- Optional [public demo](#public-demo): one button, a separate session per visitor, read-only synthetic data
+- Optional [public demo](#public-demo): one button and no sign-up; every visitor can get a temporary workspace of their own and change anything in it
 - EF Core + PostgreSQL; migrations applied on startup in Development, on request in production
 - ASP.NET Core Identity + roles (Admin/Manager/User), Cookie login (web) and JWT (API)
 - Multi-tenancy by subdomain, with tenant checks on every read and write
@@ -68,11 +68,29 @@ the sample data are created on the first start. `localhost` is the default tenan
 
 With `Demo:Enabled=true` the host `<Demo:TenantSlug>.<Tenancy:BaseDomain>` shows a landing page with a **Try demo** button.
 
+It has two levels:
+
+- **Read-only tour** (always): the shared sample data. With temporary workspaces on, its button says **Just look around**.
+- **Temporary workspaces** (`Demo:Sandbox:Enabled=true`, off by default, also in Development): **Try demo** creates a tenant for this visitor alone, with a copy of the sample data. Everything the CRM does works there.
+
+The read-only tour:
+
 - Every visitor gets a separate session of up to eight hours. There is no sign-up, and the account behind it has no password, so the demo has no credentials to publish.
 - The demo tenant has a fixed identifier, and `MutationAuthorizer` refuses every change to it, whatever role the account has. The interface also leaves out the edit controls, but nothing depends on that.
 - The data is invented: 14 companies, 25 contacts, 37 deals, 20 activities and 16 tasks, with `.example` addresses and `555-01xx` phone numbers. Every start and a job at 00:05 UTC bring the same records back and move their dates, so the dashboard stays current. Nothing is added twice.
 - The administrator works in another tenant, on another host. The application refuses to start if both have the same slug.
 - Switching the demo off ends all visits at the next start. The data stays.
+
+Temporary workspaces:
+
+- A workspace lives 60 minutes from its start, whatever the visitor does. A bar shows the time left, with links to start over and to leave. Both delete the workspace at once, and starting over keeps the old one if no new one can be created; otherwise a job does so within about a minute after the end. A restart does not extend it.
+- The server creates the tenant, its accounts and the session. No identifier comes from the visitor, no account has a password, and the API issues no tokens to them. The visitor is a Manager in this one tenant.
+- Every write checks the session, the owner and the end of the workspace in the database, and holds a lock on the workspace while it saves. Changes of one workspace are saved one after another and wait without a database connection, so one visitor cannot take the connections of the others. Query filters check the end on every read. The template stays read-only by its fixed identifier, and with workspaces on, no other tenant of the instance can be changed either.
+- Limits per workspace: 500 records with the sample data, 2,000 changes, 20 files of up to 2 MB and 10 MB together, 2,000 characters per text. Per instance: 20 workspaces, 5 of them for one address, 10 starts per hour and address. Whoever reaches a limit gets a message and keeps the workspace. When no place is free, the read-only tour is offered.
+- Not in the demo: e-mail, SMS, webhooks and other outside connections, users and roles, API tokens. The page Settings says so.
+- **Use it only in an instance without real data.** `deploy/` runs the demo with a database, network and keys of its own.
+
+Why this model: a workspace is an ordinary tenant plus one row in `SandboxWorkspaces`, so it uses the isolation that the CRM has anyway and needs no further service. A database or container per visitor would separate more strongly, but it takes seconds and tens of megabytes per visit. One shared workspace that is reset now and then would show visitors what others typed.
 
 ### Configuration
 
@@ -87,6 +105,10 @@ With `Demo:Enabled=true` the host `<Demo:TenantSlug>.<Tenancy:BaseDomain>` shows
 | `Seed:AdminEmail`, `Seed:AdminPassword`, `Seed:AdminRoles` | The first administrator. There is no default password. |
 | `Seed:DemoData` | Adds the synthetic sample data to the default tenant while it is empty. On in Development. |
 | `Demo:Enabled`, `Demo:TenantSlug` | The [public demo](#public-demo) and its host. Off by default, on in Development; `showcase`. |
+| `Demo:Sandbox:Enabled` | Temporary workspaces for visitors of the public demo. Off by default everywhere; has no effect without `Demo:Enabled`. |
+| `Demo:Sandbox:LifetimeMinutes`, `Demo:Sandbox:MaxWorkspaces`, `Demo:Sandbox:MaxWorkspacesPerAddress` | 60, 20 and 5. |
+| `Demo:Sandbox:MaxRecords`, `:MaxChanges`, `:MaxFiles`, `:MaxFileBytes`, `:MaxTotalFileBytes`, `:MaxTextLength` | Limits of one workspace: 500, 2000, 20, 2 MB, 10 MB, 2000. |
+| `RateLimiting:SandboxPermitLimit` | New workspaces per hour for one address (10). |
 | `Database:AutoMigrate` | Applies migrations on startup. Always on in Development. |
 | `Attachments:UploadsRootPath` | Private upload folder, `App_Data/attachments` by default. A folder inside `wwwroot` is refused. |
 | `Attachments:MaxUploadBytes`, `Attachments:AllowedContentTypes` | Upload limits. |
@@ -141,7 +163,7 @@ Manual EF commands:
 - Reads use global query filters. Writes pass `TenantWriteGuard`, which rejects foreign records, moving a record to another tenant, and links to records or users of another tenant.
 - Every sign-in is a row in `UserSessions`. The cookie, the access tokens and the refresh tokens of that sign-in are valid only while it is.
 - Protected API responses are not cached: there is no output cache, and they are sent with `Cache-Control: private, no-store`.
-- Antiforgery: HTML form endpoints (/auth/login, /auth/demo and /auth/logout) validate antiforgery tokens. The Blazor forms include <AntiforgeryToken /> inside the form body (not in <head>).
+- Antiforgery: HTML form endpoints (/auth/login, /auth/demo, /auth/sandbox and /auth/logout) validate antiforgery tokens. The Blazor forms include <AntiforgeryToken /> inside the form body (not in <head>).
 
 ### When access ends
 
@@ -332,7 +354,8 @@ Health
 Form login (web)
 
 - POST /auth/login — Cookie sign-in for Blazor UI form
-- POST /auth/demo — starts a visit; exists only on the host of the public demo
+- POST /auth/demo — starts a read-only visit; exists only on the host of the public demo
+- POST /auth/sandbox — starts a temporary workspace, or a new one with `fresh=1`; only there and only with `Demo:Sandbox:Enabled`
 
 ## Telemetry
 

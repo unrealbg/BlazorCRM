@@ -13,6 +13,12 @@ namespace Crm.Application.Common.Multitenancy
         /// <summary>Optional name of a user, shown instead of the email address.</summary>
         public const string DisplayName = "display_name";
 
+        /// <summary>
+        /// End of a temporary demo workspace. Only the session check adds it, from the database and on every
+        /// request; it is never taken over from a cookie, a token or a stored claim.
+        /// </summary>
+        public const string SandboxExpires = "sandbox_expires";
+
         public static bool IsTenantClaim(string type) => type is TenantId or TenantSlug or TenantName;
 
         /// <summary>
