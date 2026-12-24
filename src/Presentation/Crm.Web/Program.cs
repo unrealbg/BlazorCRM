@@ -6,8 +6,12 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Crm.Infrastructure.Identity;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Server.Circuits;
+using Crm.Infrastructure.Sandbox;
 using Crm.Infrastructure.Seeding;
 using Crm.Application;
+using Crm.Application.Common.Behaviors;
 using Crm.Application.Common.Multitenancy;
 using Crm.Infrastructure.Multitenancy;
 using Crm.Application.Security;
@@ -19,12 +23,15 @@ using Crm.Infrastructure.Files;
 using Crm.Application.Common.Abstractions;
 using Crm.Application.Notifications;
 using Crm.Infrastructure.Notifications;
-using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.IdentityModel.Tokens;
+using System.Globalization;
 using System.Text;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Threading.RateLimiting;
 using Crm.Infrastructure.Security;
 using Crm.Contracts.Auth;
 using Crm.Contracts.Paging;
@@ -32,6 +39,7 @@ using Crm.Contracts.Search;
 using MediatR;
 using Crm.Application.Companies;
 using Crm.Application.Contacts;
+using Crm.Application.Dashboard;
 using Crm.Application.Deals;
 using Crm.Application.Activities;
 using Crm.Application.Tasks;
@@ -48,7 +56,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.ResponseCompression;
-using Microsoft.AspNetCore.OutputCaching;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
@@ -56,7 +63,20 @@ using Microsoft.Extensions.Options;
 using Npgsql;
 using Crm.Domain.Entities;
 
+// The interface is in English: amounts and dates must not depend on the language of the server.
+CultureInfo.DefaultThreadCurrentCulture = CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.GetCultureInfo("en-US");
+
 var builder = WebApplication.CreateBuilder(args);
+
+DeploymentConfiguration.EnsureTestingIsInProcess(builder.Environment, System.Reflection.Assembly.GetEntryAssembly());
+DeploymentConfiguration.EnsureValid(builder.Configuration, builder.Environment);
+
+var isDeployed = builder.Environment.IsDeployed();
+if (builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(builder.Configuration["Jwt:Key"]))
+{
+    // Nothing to configure and nothing to publish: tokens just stop working after a restart.
+    builder.Configuration["Jwt:Key"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
+}
 
 // Serilog
 builder.Host.UseSerilog((ctx, lc) =>
@@ -69,7 +89,7 @@ builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
 // Antiforgery (used by HTML form endpoints)
-builder.Services.AddAntiforgery();
+builder.Services.AddAntiforgery(o => ConfigureCookie(o.Cookie, "Antiforgery"));
 
 // ProblemDetails for consistent API errors
 builder.Services.AddProblemDetails();
@@ -86,17 +106,27 @@ builder.Services.AddApiVersioning(o =>
 builder.Services.AddCascadingAuthenticationState();
 
 // Application layer
-builder.Services.AddApplication();
+// Behaviors run in registration order: check permissions before validating the request.
 builder.Services.AddScoped(typeof(IPipelineBehavior<,>), typeof(PermissionBehavior<,>));
+builder.Services.AddApplication();
 builder.Services.AddScoped<IPermissionEvaluator, PermissionEvaluator>();
+builder.Services.AddScoped<IMutationAuthorizer, MutationAuthorizer>();
 
 // Tenant provider
 builder.Services.AddHttpContextAccessor();
 builder.Services.Configure<TenantOptions>(builder.Configuration.GetSection("Tenancy"));
+builder.Services.Configure<DemoOptions>(builder.Configuration.GetSection(DemoOptions.Section));
 builder.Services.Configure<AttachmentStorageOptions>(builder.Configuration.GetSection("Attachments"));
 builder.Services.AddScoped<ITenantResolver, SubdomainTenantResolver>();
 builder.Services.AddScoped<ITenantContextAccessor, TenantContextAccessor>();
-builder.Services.AddScoped<ITenantProvider, HttpTenantProvider>();
+builder.Services.AddScoped<ITenantProvider, ScopedTenantProvider>();
+builder.Services.AddScoped<IDbContextFactory<CrmDbContext>, TenantDbContextFactory>();
+builder.Services.AddScoped<ITenantUserDirectory, TenantUserDirectory>();
+builder.Services.AddScoped<CurrentPrincipal>();
+builder.Services.AddScoped<ICurrentPrincipal>(sp => sp.GetRequiredService<CurrentPrincipal>());
+builder.Services.AddScoped<CircuitHandler, TenantCircuitHandler>();
+builder.Services.AddScoped<UserSessionService>();
+builder.Services.AddScoped<AuthenticationStateProvider, RevalidatingSessionStateProvider>();
 builder.Services.AddScoped<IUserTenantMembership, IdentityUserTenantMembership>();
 builder.Services.AddScoped<ICurrentUser, CurrentUser>();
 
@@ -104,28 +134,24 @@ builder.Services.AddScoped<ICurrentUser, CurrentUser>();
 builder.Services.AddSingleton<IFileStorage, LocalFileStorage>();
 builder.Services.AddScoped<IAttachmentService, EfAttachmentService>();
 
+// Temporary workspaces of the public demo
+builder.Services.AddScoped<SandboxWorkspaceService>();
+
 // Caching
 builder.Services.AddMemoryCache();
 
 // EF Core + Identity
 var configuredConnStr = builder.Configuration.GetConnectionString("DefaultConnection");
-if (string.IsNullOrWhiteSpace(configuredConnStr))
+if (string.IsNullOrWhiteSpace(configuredConnStr) && !builder.Environment.IsEnvironment(DeploymentConfiguration.TestingEnvironment))
 {
-    if (builder.Environment.IsDevelopment())
-    {
-        // Dev fallback only
-        configuredConnStr = "Host=localhost;Port=5432;Database=blazor_crm;Username=postgres;Password=postgres";
-    }
-    else
-    {
-        throw new InvalidOperationException("Connection string 'DefaultConnection' is not configured.");
-    }
+    throw new InvalidOperationException(
+        "Connection string 'DefaultConnection' is not configured. For local development run: dotnet user-secrets set \"ConnectionStrings:DefaultConnection\" \"...\"");
 }
 
 if (builder.Environment.IsDevelopment())
 {
     var bootstrapLogger = LoggerFactory.Create(lb => lb.AddConsole()).CreateLogger("DbBootstrap");
-    await EnsurePostgresDatabaseExistsAsync(configuredConnStr, bootstrapLogger);
+    await EnsurePostgresDatabaseExistsAsync(configuredConnStr!, bootstrapLogger);
 }
 
 if (builder.Environment.IsEnvironment("Testing"))
@@ -138,7 +164,7 @@ else
     builder.Services.AddDataProtection().PersistKeysToDbContext<CrmDbContext>();
 
     // Ensure Quartz schema BEFORE scheduler starts
-    await EnsureQuartzSchemaAsync(configuredConnStr, NullLogger.Instance, builder.Environment.ContentRootPath, builder.Configuration["Quartz:SchemaSqlPath"]);
+    await EnsureQuartzSchemaAsync(configuredConnStr!, NullLogger.Instance, builder.Environment.ContentRootPath, builder.Configuration["Quartz:SchemaSqlPath"]);
 
     // Quartz persistent store
     builder.Services.AddQuartz(q =>
@@ -149,7 +175,7 @@ else
             s.PerformSchemaValidation = false; // remove after Quartz tables are created
             s.UsePostgres(o =>
             {
-                o.ConnectionString = configuredConnStr;
+                o.ConnectionString = configuredConnStr!;
             });
             s.UseNewtonsoftJsonSerializer();
         });
@@ -159,6 +185,19 @@ else
             .WithIdentity("RemindersSweep-trigger")
             .StartNow()
             .WithSimpleSchedule(x => x.WithIntervalInMinutes(5).RepeatForever()));
+
+        var demoKey = new JobKey("DemoRefresh");
+        q.AddJob<DemoRefreshJob>(opts => opts.WithIdentity(demoKey));
+        q.AddTrigger(t => t.ForJob(demoKey)
+            .WithIdentity("DemoRefresh-trigger")
+            .WithCronSchedule("0 5 0 * * ?", x => x.InTimeZone(TimeZoneInfo.Utc)));
+
+        var sandboxKey = new JobKey("SandboxCleanup");
+        q.AddJob<SandboxCleanupJob>(opts => opts.WithIdentity(sandboxKey));
+        q.AddTrigger(t => t.ForJob(sandboxKey)
+            .WithIdentity("SandboxCleanup-trigger")
+            .StartNow()
+            .WithSimpleSchedule(x => x.WithIntervalInMinutes(1).RepeatForever()));
     });
     builder.Services.AddQuartzHostedService(opt => { opt.WaitForJobsToComplete = true; });
 }
@@ -184,15 +223,10 @@ builder.Services.AddIdentityCore<IdentityUser>(options =>
 })
     .AddRoles<IdentityRole>()
     .AddEntityFrameworkStores<CrmDbContext>()
+    .AddClaimsPrincipalFactory<TenantClaimsPrincipalFactory>()
     .AddSignInManager();
 
 // Auth: Cookie + JWT via smart policy scheme
-var jwtKey = builder.Configuration["Jwt:Key"];
-if (string.IsNullOrWhiteSpace(jwtKey) && !builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("Testing"))
-{
-    throw new InvalidOperationException("Jwt:Key is not configured.");
-}
-
 builder.Services.AddAuthentication(options =>
 {
     options.DefaultScheme = "Smart";
@@ -216,17 +250,19 @@ builder.Services.AddAuthentication(options =>
 })
 .AddJwtBearer(o =>
 {
-    var signingKey = builder.Configuration["Jwt:Key"] ?? "dev-key-please-set";
+    var signingKey = builder.Configuration["Jwt:Key"] ?? throw new InvalidOperationException("Jwt:Key is not configured.");
     o.TokenValidationParameters = new()
     {
         ValidIssuer = builder.Configuration["Jwt:Issuer"],
         ValidAudience = builder.Configuration["Jwt:Audience"],
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)),
+        ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
         ClockSkew = TimeSpan.FromMinutes(1),
         ValidateIssuerSigningKey = true,
         ValidateIssuer = true,
         ValidateAudience = true
     };
+    o.Events = new JwtBearerEvents { OnTokenValidated = RequestSessionValidation.ValidateTokenAsync };
 })
 .AddCookie(IdentityConstants.ApplicationScheme, o =>
 {
@@ -235,9 +271,30 @@ builder.Services.AddAuthentication(options =>
     o.AccessDeniedPath = "/login";
     o.SlidingExpiration = true;
     o.ExpireTimeSpan = TimeSpan.FromDays(3); // tighter lifetime
-    o.Cookie.HttpOnly = true;
-    o.Cookie.SameSite = SameSiteMode.Strict;
-    o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    ConfigureCookie(o.Cookie, "Auth");
+    o.Events.OnValidatePrincipal = RequestSessionValidation.ValidateCookieAsync;
+
+    // API clients need a status code; the login page would look like a successful response to them.
+    // The framework's own handlers already do this for endpoints it recognizes as APIs, such as SignalR hubs.
+    var redirectToLogin = o.Events.OnRedirectToLogin;
+    var redirectToAccessDenied = o.Events.OnRedirectToAccessDenied;
+    o.Events.OnRedirectToLogin = ctx => IsApi(ctx) ? Status(ctx, StatusCodes.Status401Unauthorized) : ctx.HttpContext.IsPublicDemo() ? ToLanding(ctx) : redirectToLogin(ctx);
+    o.Events.OnRedirectToAccessDenied = ctx => IsApi(ctx) ? Status(ctx, StatusCodes.Status403Forbidden) : redirectToAccessDenied(ctx);
+
+    static bool IsApi(RedirectContext<CookieAuthenticationOptions> ctx) => ctx.Request.Path.StartsWithSegments("/api");
+
+    static Task ToLanding(RedirectContext<CookieAuthenticationOptions> ctx)
+    {
+        // Someone who still has a cookie was inside, and should learn why they are not any more.
+        ctx.Response.Redirect(ctx.Request.Cookies.ContainsKey(ctx.Options.Cookie.Name!) ? "/welcome?r=ended" : "/welcome");
+        return Task.CompletedTask;
+    }
+
+    static Task Status(RedirectContext<CookieAuthenticationOptions> ctx, int status)
+    {
+        ctx.Response.StatusCode = status;
+        return Task.CompletedTask;
+    }
 });
 
 builder.Services.AddAuthorization(options =>
@@ -252,6 +309,7 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy(Permissions.Activities_Write, p => p.RequireRole("Admin", "Manager"));
     options.AddPolicy(Permissions.Tasks_Write, p => p.RequireRole("Admin", "Manager"));
     options.AddPolicy(Permissions.Pipelines_Write, p => p.RequireRole("Admin", "Manager"));
+    options.AddPolicy(Permissions.Attachments_Read, p => p.RequireRole("Admin", "Manager", "User"));
     options.AddPolicy(Permissions.Attachments_Write, p => p.RequireRole("Admin", "Manager"));
 });
 
@@ -263,18 +321,81 @@ builder.Services.AddCors(o => o.AddPolicy("maui", p =>
     {
         p.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod().AllowCredentials();
     }
-    else
+    else if (builder.Environment.IsDevelopment())
     {
-        // Dev fallback
         p.WithOrigins("http://localhost", "https://localhost", "http://127.0.0.1").AllowAnyHeader().AllowAnyMethod().AllowCredentials();
     }
 }));
 
-builder.Services.AddRateLimiter(o => o.AddFixedWindowLimiter(policyName: "api", options =>
+builder.Services.AddRateLimiter(o =>
 {
-    options.PermitLimit = 60;
-    options.Window = TimeSpan.FromMinutes(1);
-}));
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    o.OnRejected = async (context, ct) =>
+    {
+        var response = context.HttpContext.Response;
+        if (context.HttpContext.Request.Path == "/auth/sandbox")
+        {
+            // A visitor pressed a button and should get a page, not a bare message.
+            response.Redirect("/welcome?r=wait");
+            return;
+        }
+
+        response.Headers.RetryAfter = "60";
+        if (!context.HttpContext.Request.Path.StartsWithSegments("/api"))
+        {
+            await response.WriteAsync("Too many requests. Please wait a minute and try again.", ct);
+        }
+    };
+    // Visitors of the public demo share one account, so they are told apart by address.
+    o.AddPolicy("api", ctx => PerMinute(
+        ctx,
+        ctx.User.GetActiveTenantId() != DemoTenant.Id && ctx.User.FindFirstValue(ClaimTypes.NameIdentifier) is { } userId ? userId : ctx.GetClientAddress(),
+        "RateLimiting:ApiPermitLimit",
+        60));
+
+    // Sign-in and token refresh are limited by client address: account lockout alone does not stop password spraying.
+    o.AddPolicy("auth", ctx => PerMinute(ctx, ctx.GetClientAddress(), "RateLimiting:AuthPermitLimit", 10));
+
+    // Every demo workspace costs a few hundred rows, so one address cannot create them without end.
+    o.AddPolicy("sandbox", ctx => Fixed(ctx, ctx.GetClientAddress(), "RateLimiting:SandboxPermitLimit", 10, TimeSpan.FromHours(1)));
+
+    // Anyone may open the public demo. An open page holds a connection and memory until it is closed, so their number
+    // is limited as well: for one address first, so that a refused page does not use up the places of all others.
+    o.GlobalLimiter = PartitionedRateLimiter.CreateChained(
+        PartitionedRateLimiter.Create<HttpContext, string>(ctx => ctx.IsPublicDemo()
+            ? PerMinute(ctx, ctx.GetClientAddress(), "RateLimiting:DemoPermitLimit", 300)
+            : RateLimitPartition.GetNoLimiter(string.Empty)),
+        OpenDemoPages(ctx => ctx.GetClientAddress(), "RateLimiting:DemoOpenPagesPerAddress", 20),
+        OpenDemoPages(_ => "all", "RateLimiting:DemoOpenPages", 100));
+
+    static PartitionedRateLimiter<HttpContext> OpenDemoPages(Func<HttpContext, string> key, string limitSetting, int defaultLimit)
+        => PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
+        {
+            if (!ctx.IsPublicDemo() || !(ctx.Request.Path.StartsWithSegments("/_blazor") || ctx.Request.Path.StartsWithSegments("/hubs")))
+            {
+                return RateLimitPartition.GetNoLimiter(string.Empty);
+            }
+
+            var limit = ctx.RequestServices.GetRequiredService<IConfiguration>().GetValue<int?>(limitSetting) ?? defaultLimit;
+            return RateLimitPartition.GetConcurrencyLimiter(key(ctx), _ => new ConcurrencyLimiterOptions { PermitLimit = limit });
+        });
+
+    static RateLimitPartition<string> PerMinute(HttpContext ctx, string key, string limitSetting, int defaultLimit)
+        => Fixed(ctx, key, limitSetting, defaultLimit, TimeSpan.FromMinutes(1));
+
+    static RateLimitPartition<string> Fixed(HttpContext ctx, string key, string limitSetting, int defaultLimit, TimeSpan window)
+    {
+        var limit = ctx.RequestServices.GetRequiredService<IConfiguration>().GetValue<int?>(limitSetting) ?? defaultLimit;
+        return RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions { PermitLimit = limit, Window = window });
+    }
+});
+
+var forwardedHeaders = DeploymentConfiguration.CreateForwardedHeadersOptions(builder.Configuration);
+if (isDeployed && forwardedHeaders is not null)
+{
+    // TLS ends at the proxy, so Kestrel has no HTTPS port to discover for redirects.
+    builder.Services.AddHttpsRedirection(o => o.HttpsPort = 443);
+}
 
 builder.Services
     .AddHealthChecks()
@@ -289,22 +410,6 @@ builder.Services.AddResponseCompression(options =>
     options.Providers.Add<BrotliCompressionProvider>();
 });
 
-// Output caching for GET endpoints
-builder.Services.AddOutputCache(o =>
-{
-    o.AddPolicy("companies", new TenantScopedOutputCachePolicy(
-        TimeSpan.FromSeconds(30),
-        "search",
-        "industry",
-        "sort",
-        "asc",
-        "page",
-        "pageSize"));
-    o.AddPolicy("industries", new TenantScopedOutputCachePolicy(
-        TimeSpan.FromMinutes(5),
-        "search"));
-});
-
 // EF-backed services
 builder.Services.AddScoped<ICompanyService, EfCompanyService>();
 builder.Services.AddScoped<IContactService, EfContactService>();
@@ -312,12 +417,13 @@ builder.Services.AddScoped<IDealService, EfDealService>();
 builder.Services.AddScoped<IActivityService, EfActivityService>();
 builder.Services.AddScoped<ITaskService, EfTaskService>();
 builder.Services.AddScoped<IPipelineService, EfPipelineService>();
+builder.Services.AddScoped<IDashboardService, EfDashboardService>();
 builder.Services.AddSingleton<INotificationService, InMemoryNotificationService>();
 
 // Token service
 builder.Services.AddScoped<ITokenService, JwtTokenService>();
 
-// Swagger & SignalR & Notifications client
+// Swagger, SignalR and notifications
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddSignalR();
@@ -325,6 +431,7 @@ builder.Services.AddScoped<Crm.Web.Services.NotificationsService>();
 builder.Services.AddHttpClient();
 builder.Services.AddScoped<Crm.Web.Services.ThemeState>();
 builder.Services.AddScoped<Crm.Web.Services.MobileNavState>();
+builder.Services.AddScoped<Crm.Web.Services.RecordLinks>();
 
 var app = builder.Build();
 
@@ -350,6 +457,12 @@ if (migrateOnly)
     }
 
     return;
+}
+
+// First in the pipeline: everything below relies on the real client address and scheme.
+if (forwardedHeaders is not null)
+{
+    app.UseForwardedHeaders(forwardedHeaders);
 }
 
 app.UseExceptionHandler(appBuilder =>
@@ -386,6 +499,38 @@ app.UseExceptionHandler(appBuilder =>
                 ? "Authentication is required to access this resource."
                 : "You do not have permission to perform this action.";
             logger.LogWarning(ex, "Permission denied for policy {Policy}.", p.Policy);
+        }
+        else if (ex is SandboxLimitException)
+        {
+            status = StatusCodes.Status409Conflict;
+            title = "Demo limit reached";
+            detail = ex.Message;
+            logger.LogInformation("Demo workspace limit: {Reason}", ex.Message);
+        }
+        else if (ex is TenantIsolationException or FluentValidation.ValidationException)
+        {
+            status = StatusCodes.Status400BadRequest;
+            title = "Bad Request";
+            detail = ex.Message;
+            logger.LogWarning("Rejected request: {Reason}", ex.Message);
+        }
+        else if (ex is KeyNotFoundException)
+        {
+            status = StatusCodes.Status404NotFound;
+            title = "Not Found";
+            detail = "The requested resource was not found.";
+        }
+        else if (ex is DbUpdateConcurrencyException)
+        {
+            status = StatusCodes.Status409Conflict;
+            title = "Conflict";
+            detail = "The record was changed by someone else. Reload it and try again.";
+        }
+        else if (ex is BadHttpRequestException bad)
+        {
+            status = bad.StatusCode;
+            title = "Bad Request";
+            detail = "The request could not be read.";
         }
         else if (ex is UnauthorizedAccessException)
         {
@@ -476,11 +621,10 @@ app.Use(async (ctx, next) =>
     ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
     // CSP tightened: no inline scripts. Static assets are external files.
     // In Development allow localhost http/ws for dev tooling.
-    var imgSrc = "'self' data: blob: https://i.pravatar.cc";
-    var csp = $"default-src 'self'; img-src {imgSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; script-src 'self'; connect-src 'self' https: wss:";
+    var csp = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
     if (ctx.RequestServices.GetRequiredService<IHostEnvironment>().IsDevelopment())
     {
-        csp += " http://localhost:* ws://localhost:*";
+        csp = csp.Replace("connect-src 'self'", "connect-src 'self' http://localhost:* ws://localhost:*");
     }
     ctx.Response.Headers["Content-Security-Policy"] = csp;
     await next();
@@ -525,7 +669,7 @@ app.Use(async (ctx, next) =>
 
     if (!app.Environment.IsEnvironment("Testing") && schemaReady)
     {
-        await EnsureDataProtectionSchemaAsync(configuredConnStr, app.Logger);
+        await EnsureDataProtectionSchemaAsync(configuredConnStr!, app.Logger);
         await IdentitySeeder.SeedAsync(app.Services, builder.Configuration);
 
         var demoDataEnabled = builder.Configuration.GetValue<bool?>("Seed:DemoData") ?? app.Environment.IsDevelopment();
@@ -534,10 +678,24 @@ app.Use(async (ctx, next) =>
             await DemoDataSeeder.SeedAsync(scope.ServiceProvider);
         }
 
+        if (app.Services.GetRequiredService<IOptions<DemoOptions>>().Value.Enabled)
+        {
+            await PublicDemo.RefreshAsync(app.Services, DateTime.UtcNow);
+        }
+        else
+        {
+            // Switching the demo off also ends the visits that are still open.
+            await PublicDemo.EndSessionsAsync(db, DateTime.UtcNow);
+        }
+
+        // Workspaces that ran out while the application was down, or all of them when they are no longer offered.
+        await scope.ServiceProvider.GetRequiredService<SandboxWorkspaceService>()
+            .CleanUpAsync(everything: !app.Services.GetRequiredService<IOptions<DemoOptions>>().Value.OffersSandbox);
+
         // Keeping post-build ensure as no-op if already created
         try
         {
-            await EnsureQuartzSchemaAsync(configuredConnStr, app.Logger, app.Environment.ContentRootPath, builder.Configuration["Quartz:SchemaSqlPath"]);
+            await EnsureQuartzSchemaAsync(configuredConnStr!, app.Logger, app.Environment.ContentRootPath, builder.Configuration["Quartz:SchemaSqlPath"]);
         }
         catch (Exception ex)
         {
@@ -547,14 +705,15 @@ app.Use(async (ctx, next) =>
 }
 
 // Configure the HTTP request pipeline.
-if (!app.Environment.IsDevelopment())
+if (isDeployed)
 {
     app.UseHsts();
 }
 
-if (!app.Environment.IsEnvironment("Testing"))
+if (!app.Environment.IsEnvironment(DeploymentConfiguration.TestingEnvironment))
 {
-    app.UseHttpsRedirection();
+    // Container and proxy probes call the health endpoints over plain HTTP.
+    app.UseWhen(ctx => !IsHealthProbe(ctx), branch => branch.UseHttpsRedirection());
 }
 
 app.UseSerilogRequestLogging();
@@ -562,14 +721,14 @@ app.UseSerilogRequestLogging();
 // Compression
 app.UseResponseCompression();
 
-app.UseMiddleware<TenantResolutionMiddleware>();
-
-// Output cache
-var enableOutputCache = !app.Environment.IsEnvironment("Testing") || app.Configuration.GetValue<bool>("OutputCache:EnableInTesting");
-if (enableOutputCache)
+// Uploads used to live in wwwroot/uploads. Never serve what an older installation may have left there.
+app.UseWhen(ctx => ctx.Request.Path.StartsWithSegments("/uploads"), branch => branch.Run(ctx =>
 {
-    app.UseOutputCache();
-}
+    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+    return Task.CompletedTask;
+}));
+
+app.UseWhen(ctx => !IsHealthProbe(ctx), branch => branch.UseMiddleware<TenantResolutionMiddleware>());
 
 // Ensure static files (wwwroot) are served, including css/site.css
 app.UseStaticFiles();
@@ -581,9 +740,18 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors();
-app.UseRateLimiter();
 
 app.UseAuthentication();
+app.UseMiddleware<TenantClaimGuardMiddleware>();
+
+// The limit of open demo pages counts running requests. A page on long polling has none between two polls, so the
+// demo accepts WebSockets only.
+app.UseWhen(ctx => ctx.IsPublicDemo() && IsPageConnection(ctx.Request.Path) && !ctx.Request.Headers.Upgrade.ToString().Equals("websocket", StringComparison.OrdinalIgnoreCase), branch => branch.Run(ctx =>
+{
+    ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+    return Task.CompletedTask;
+}));
+app.UseRateLimiter();
 app.UseAuthorization();
 
 // Consistent ProblemDetails for auth failures on API endpoints
@@ -611,9 +779,8 @@ app.UseStatusCodePages(async statusContext =>
 app.UseAntiforgery();
 
 // Login (HTML form) endpoint — cookie sign-in
-app.MapPost("/auth/login", async (HttpContext ctx, IAntiforgery antiforgery, UserManager<IdentityUser> users, SignInManager<IdentityUser> signIn, ITenantContextAccessor tenantContextAccessor, IUserTenantMembership membership, IHostEnvironment env) =>
+app.MapPost("/auth/login", async (HttpContext ctx, IAntiforgery antiforgery, UserManager<IdentityUser> users, SignInManager<IdentityUser> signIn, ITenantContextAccessor tenantContextAccessor, IUserTenantMembership membership, UserSessionService sessions) =>
 {
-    var createdInThisRequest = false;
     try
     {
         await antiforgery.ValidateRequestAsync(ctx);
@@ -624,43 +791,12 @@ app.MapPost("/auth/login", async (HttpContext ctx, IAntiforgery antiforgery, Use
     }
 
     var form = await ctx.Request.ReadFormAsync();
-    var email = form["Email"].ToString();
-    var password = form["Password"].ToString();
     var remember = string.Equals(form["RememberMe"].ToString(), "on", StringComparison.OrdinalIgnoreCase) || string.Equals(form["RememberMe"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
 
-    if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(password))
+    var user = await CheckCredentialsAsync(users, signIn, form["Email"].ToString(), form["Password"].ToString());
+    if (user is null)
+    {
         return Results.Redirect("/login?e=1");
-
-    var user = await users.FindByEmailAsync(email);
-    if (user is null)
-    {
-        user = await users.FindByNameAsync(email);
-    }
-
-    if (user is null)
-    {
-        if (env.IsEnvironment("Testing"))
-        {
-            var created = new IdentityUser { UserName = email, Email = email, EmailConfirmed = true };
-            var createResult = await users.CreateAsync(created, password);
-            if (!createResult.Succeeded)
-                return Results.Redirect("/login?e=1");
-            user = created;
-            createdInThisRequest = true;
-        }
-        else
-        {
-            return Results.Redirect("/login?e=1");
-        }
-    }
-
-    if (!env.IsEnvironment("Testing"))
-    {
-        var pw = await signIn.CheckPasswordSignInAsync(user, password, lockoutOnFailure: true);
-        if (!pw.Succeeded)
-        {
-            return Results.Redirect("/login?e=1");
-        }
     }
 
     var tenantContext = tenantContextAccessor.Current;
@@ -669,59 +805,86 @@ app.MapPost("/auth/login", async (HttpContext ctx, IAntiforgery antiforgery, Use
         return Results.BadRequest("Tenant could not be resolved.");
     }
 
-    if (createdInThisRequest)
-    {
-        await users.AddClaimAsync(user, new Claim("tenant", tenantContext.TenantId.ToString()));
-        await users.AddClaimAsync(user, new Claim("tenant_slug", tenantContext.TenantSlug));
-        if (!string.IsNullOrWhiteSpace(tenantContext.TenantName))
-        {
-            await users.AddClaimAsync(user, new Claim("tenant_name", tenantContext.TenantName));
-        }
-    }
-
     if (!await membership.IsMemberAsync(user.Id, tenantContext.TenantId, ctx.RequestAborted))
     {
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     }
 
-    var claims = new List<Claim>
-    {
-        new("tenant", tenantContext.TenantId.ToString()),
-        new("tenant_slug", tenantContext.TenantSlug)
-    };
-
-    if (!string.IsNullOrWhiteSpace(tenantContext.TenantName))
-    {
-        claims.Add(new("tenant_name", tenantContext.TenantName));
-    }
-
-    await signIn.SignInWithClaimsAsync(user, new AuthenticationProperties { IsPersistent = remember }, claims);
-
-    if (env.IsEnvironment("Testing"))
-    {
-        var roles = await users.GetRolesAsync(user);
-        var identity = new ClaimsIdentity(IdentityConstants.ApplicationScheme);
-        identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, user.Id));
-        identity.AddClaim(new Claim(ClaimTypes.Name, user.UserName ?? email));
-        foreach (var role in roles)
-        {
-            identity.AddClaim(new Claim(ClaimTypes.Role, role));
-        }
-        identity.AddClaim(new Claim("tenant", tenantContext.TenantId.ToString()));
-        identity.AddClaim(new Claim("tenant_slug", tenantContext.TenantSlug));
-        if (!string.IsNullOrWhiteSpace(tenantContext.TenantName))
-        {
-            identity.AddClaim(new Claim("tenant_name", tenantContext.TenantName));
-        }
-
-        await ctx.SignInAsync(IdentityConstants.ApplicationScheme, new ClaimsPrincipal(identity), new AuthenticationProperties { IsPersistent = remember });
-    }
-
+    await StartWebSessionAsync(ctx, user, tenantContext, new AuthenticationProperties { IsPersistent = remember }, signIn, sessions);
     return Results.Redirect("/");
-}).AllowAnonymous(); // Form posts include antiforgery token from the page
+}).AllowAnonymous().RequireRateLimiting("auth"); // Form posts include antiforgery token from the page
+
+// Entry to the public demo: a session of its own for every visitor, without a password and only on the demo host
+app.MapPost("/auth/demo", async (HttpContext ctx, IAntiforgery antiforgery, UserManager<IdentityUser> users, SignInManager<IdentityUser> signIn, UserSessionService sessions, SandboxWorkspaceService workspaces, CrmDbContext db) =>
+{
+    // The tenant of the host: a visitor who comes from a workspace of their own has another active one.
+    if (!ctx.IsPublicDemo() || ctx.Items[TenantContextKeys.Context] is not TenantContext tenantContext)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        await antiforgery.ValidateRequestAsync(ctx);
+    }
+    catch (AntiforgeryValidationException)
+    {
+        return Results.BadRequest("Invalid request. Please refresh the page and try again.");
+    }
+
+    if (await users.FindByIdAsync(DemoTenant.VisitorId.ToString()) is not { } visitor)
+    {
+        return Results.NotFound();
+    }
+
+    await EndWorkspaceAsync(ctx, workspaces);
+
+    // Visitors rarely sign out, so their sessions are removed as soon as the cookies have expired.
+    var now = DateTimeOffset.UtcNow;
+    await PublicDemo.EndSessionsAsync(db, now.UtcDateTime - DemoTenant.SessionLifetime, ctx.RequestAborted);
+    var properties = new AuthenticationProperties { IsPersistent = false, AllowRefresh = false, ExpiresUtc = now + DemoTenant.SessionLifetime };
+    await StartWebSessionAsync(ctx, visitor, tenantContext, properties, signIn, sessions);
+    return Results.Redirect("/");
+}).AllowAnonymous().RequireRateLimiting("auth");
+
+// Entry to the interactive demo: a temporary workspace that only this visitor can use
+app.MapPost("/auth/sandbox", async (HttpContext ctx, IAntiforgery antiforgery, SignInManager<IdentityUser> signIn, UserSessionService sessions, SandboxWorkspaceService workspaces, IOptions<DemoOptions> demo) =>
+{
+    if (!ctx.IsPublicDemo() || !demo.Value.OffersSandbox)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        await antiforgery.ValidateRequestAsync(ctx);
+    }
+    catch (AntiforgeryValidationException)
+    {
+        return Results.BadRequest("Invalid request. Please refresh the page and try again.");
+    }
+
+    // The form carries one wish and nothing else: to replace the current workspace. Who the visitor is and which
+    // workspace they get is decided here.
+    var form = await ctx.Request.ReadFormAsync();
+    if (ctx.User.HasClaim(c => c.Type == TenantClaims.SandboxExpires) && form["fresh"] != "1")
+    {
+        return Results.Redirect("/");
+    }
+
+    var start = await workspaces.StartAsync(ctx.GetClientKey(), CurrentWorkspace(ctx), ctx.RequestAborted);
+    if (!start.Succeeded)
+    {
+        return Results.Redirect(start.Refusal == SandboxRefusal.Full ? "/welcome?r=full" : "/welcome?r=many");
+    }
+
+    var properties = new AuthenticationProperties { IsPersistent = false, AllowRefresh = false, ExpiresUtc = new DateTimeOffset(start.ExpiresAtUtc) };
+    await StartWebSessionAsync(ctx, start.Visitor, start.Tenant, properties, signIn, sessions);
+    return Results.Redirect("/");
+}).AllowAnonymous().RequireRateLimiting("sandbox");
 
 // Logout (HTML form) endpoint — cookie sign-out
-app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, SignInManager<IdentityUser> signIn) =>
+app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, SignInManager<IdentityUser> signIn, UserSessionService sessions, SandboxWorkspaceService workspaces) =>
 {
     try
     {
@@ -732,8 +895,15 @@ app.MapPost("/auth/logout", async (HttpContext ctx, IAntiforgery antiforgery, Si
         return Results.BadRequest("Invalid request. Please refresh the page and try again.");
     }
 
+    if (UserSessionService.GetSessionId(ctx.User) is Guid sessionId)
+    {
+        // Deleting the cookie is not enough: other tabs and copies of it belong to the same session.
+        await sessions.RevokeAsync(sessionId, ctx.Connection.RemoteIpAddress?.ToString());
+    }
+
+    await EndWorkspaceAsync(ctx, workspaces);
     await signIn.SignOutAsync();
-    return Results.Redirect("/login");
+    return Results.Redirect(ctx.IsPublicDemo() ? "/welcome" : "/login");
 }).AllowAnonymous();
 
 // Login endpoint (JWT for API clients)
@@ -744,44 +914,14 @@ app.MapPost("/api/auth/login", async (
     ITokenService tokens,
     ITenantContextAccessor tenantContextAccessor,
     IUserTenantMembership membership,
+    UserSessionService sessions,
     CrmDbContext db,
-    IHostEnvironment env,
     HttpContext ctx) =>
 {
-    var createdInThisRequest = false;
-    var user = await users.FindByNameAsync(req.UserName);
+    var user = await CheckCredentialsAsync(users, signIn, req.UserName, req.Password);
     if (user is null)
     {
-        user = await users.FindByEmailAsync(req.UserName);
-    }
-
-    if (user is null)
-    {
-        if (env.IsEnvironment("Testing"))
-        {
-            var created = new IdentityUser { UserName = req.UserName, Email = req.UserName, EmailConfirmed = true };
-            var createResult = await users.CreateAsync(created, req.Password);
-            if (!createResult.Succeeded)
-            {
-                return Results.Unauthorized();
-            }
-
-            user = created;
-            createdInThisRequest = true;
-        }
-        else
-        {
-            return Results.Unauthorized();
-        }
-    }
-
-    if (!env.IsEnvironment("Testing"))
-    {
-        var pw = await signIn.CheckPasswordSignInAsync(user, req.Password, lockoutOnFailure: true);
-        if (!pw.Succeeded)
-        {
-            return Results.Unauthorized();
-        }
+        return Results.Unauthorized();
     }
 
     var tenantContext = tenantContextAccessor.Current;
@@ -790,44 +930,36 @@ app.MapPost("/api/auth/login", async (
         return Results.BadRequest("Tenant could not be resolved.");
     }
 
-    if (createdInThisRequest)
-    {
-        await users.AddClaimAsync(user, new Claim("tenant", tenantContext.TenantId.ToString()));
-        await users.AddClaimAsync(user, new Claim("tenant_slug", tenantContext.TenantSlug));
-        if (!string.IsNullOrWhiteSpace(tenantContext.TenantName))
-        {
-            await users.AddClaimAsync(user, new Claim("tenant_name", tenantContext.TenantName));
-        }
-    }
-
     if (!await membership.IsMemberAsync(user.Id, tenantContext.TenantId, ctx.RequestAborted))
     {
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     }
 
-    var roles = await users.GetRolesAsync(user);
-    var res = tokens.CreateToken(user.Id, user.UserName!, tenantContext.TenantId, tenantContext.TenantSlug, roles);
-    var hash = JwtTokenService.HashRefresh(res.RefreshToken);
-    db.RefreshTokens.Add(new RefreshToken
-    {
-        Id = Guid.NewGuid(),
-        UserId = user.Id,
-        TenantId = tenantContext.TenantId,
-        TokenHash = hash,
-        ExpiresAtUtc = DateTime.UtcNow.AddDays(14),
-        CreatedAtUtc = DateTime.UtcNow,
-        CreatedByIp = ctx.Connection.RemoteIpAddress?.ToString(),
-        UserAgent = ctx.Request.Headers.UserAgent.ToString()
-    });
+    var sessionId = await sessions.StartAsync(user, tenantContext.TenantId, ctx.RequestAborted);
+    var res = tokens.CreateToken(user.Id, user.UserName!, tenantContext.TenantId, tenantContext.TenantSlug, await users.GetRolesAsync(user), sessionId);
+    db.RefreshTokens.Add(NewRefreshToken(res, user.Id, tenantContext.TenantId, sessionId, ctx));
     await db.SaveChangesAsync();
     return Results.Ok(res);
-});
+}).AllowAnonymous().RequireRateLimiting("auth");
 
 // Refresh endpoint
-app.MapPost("/api/auth/refresh", async (RefreshRequest req, UserManager<IdentityUser> users, ITokenService tokens, ITenantContextAccessor tenantContextAccessor, CrmDbContext db, HttpContext ctx) =>
+app.MapPost("/api/auth/refresh", async (
+    RefreshRequest req,
+    UserManager<IdentityUser> users,
+    ITokenService tokens,
+    ITenantContextAccessor tenantContextAccessor,
+    UserSessionService sessions,
+    CrmDbContext db,
+    HttpContext ctx) =>
 {
+    var tenantContext = tenantContextAccessor.Current;
+    if (tenantContext is null || string.IsNullOrWhiteSpace(req.RefreshToken))
+    {
+        return Results.Unauthorized();
+    }
+
     var hash = JwtTokenService.HashRefresh(req.RefreshToken);
-    var existing = await db.RefreshTokens.FirstOrDefaultAsync(r => r.TokenHash == hash);
+    var existing = await db.RefreshTokens.AsNoTracking().FirstOrDefaultAsync(r => r.TokenHash == hash && r.TenantId == tenantContext.TenantId);
     if (existing is null)
     {
         return Results.Unauthorized();
@@ -835,25 +967,8 @@ app.MapPost("/api/auth/refresh", async (RefreshRequest req, UserManager<Identity
 
     if (existing.IsRevoked)
     {
-        var family = db.RefreshTokens.Where(r => r.UserId == existing.UserId && r.TenantId == existing.TenantId && !r.IsRevoked);
-        if (db.Database.IsInMemory())
-        {
-            var now = DateTime.UtcNow;
-            await foreach (var token in family.AsAsyncEnumerable())
-            {
-                token.IsRevoked = true;
-                token.RevokedAtUtc = now;
-                token.RevokedByIp = ctx.Connection.RemoteIpAddress?.ToString();
-            }
-            await db.SaveChangesAsync();
-        }
-        else
-        {
-            await family.ExecuteUpdateAsync(s => s
-                .SetProperty(x => x.IsRevoked, true)
-                .SetProperty(x => x.RevokedAtUtc, DateTime.UtcNow)
-                .SetProperty(x => x.RevokedByIp, ctx.Connection.RemoteIpAddress?.ToString()));
-        }
+        // A rotated token came back: one of its holders stole it, so end that session, with its access tokens.
+        await sessions.RevokeAsync(existing.SessionId, ctx.Connection.RemoteIpAddress?.ToString());
         return Results.Unauthorized();
     }
 
@@ -862,83 +977,47 @@ app.MapPost("/api/auth/refresh", async (RefreshRequest req, UserManager<Identity
         return Results.Unauthorized();
     }
 
-    var tenantContext = tenantContextAccessor.Current;
-    if (tenantContext is null || tenantContext.TenantId != existing.TenantId)
-    {
-        return Results.Unauthorized();
-    }
-
-    var user = await users.FindByIdAsync(existing.UserId);
+    var user = await sessions.GetActiveUserAsync(existing.SessionId, existing.UserId, existing.TenantId, ctx.RequestAborted);
     if (user is null)
     {
         return Results.Unauthorized();
     }
 
-    // rotate
-    existing.IsRevoked = true;
-    existing.RevokedAtUtc = DateTime.UtcNow;
-    existing.RevokedByIp = ctx.Connection.RemoteIpAddress?.ToString();
+    var newToken = tokens.CreateToken(user.Id, user.UserName!, existing.TenantId, tenantContext.TenantSlug, await users.GetRolesAsync(user), existing.SessionId);
 
-    var tenant = await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == existing.TenantId);
-    var tenantSlug = tenant?.Slug ?? tenantContext.TenantSlug;
-    var roles = await users.GetRolesAsync(user);
-    var newToken = tokens.CreateToken(user.Id, user.UserName!, existing.TenantId, tenantSlug, roles);
-    var newHash = JwtTokenService.HashRefresh(newToken.RefreshToken);
-    existing.ReplacedByHash = newHash;
-    db.RefreshTokens.Add(new RefreshToken
+    await using var tx = db.Database.IsInMemory() ? null : await db.Database.BeginTransactionAsync();
+    if (!await TryRotateAsync(db, existing.Id, JwtTokenService.HashRefresh(newToken.RefreshToken), ctx))
     {
-        Id = Guid.NewGuid(),
-        UserId = user.Id,
-        TenantId = existing.TenantId,
-        TokenHash = newHash,
-        ExpiresAtUtc = DateTime.UtcNow.AddDays(14),
-        CreatedAtUtc = DateTime.UtcNow,
-        CreatedByIp = ctx.Connection.RemoteIpAddress?.ToString(),
-        UserAgent = ctx.Request.Headers.UserAgent.ToString()
-    });
+        // Another request used the same token in the meantime: only one of them may continue the session.
+        await sessions.RevokeAsync(existing.SessionId, ctx.Connection.RemoteIpAddress?.ToString());
+        if (tx is not null)
+        {
+            await tx.CommitAsync();
+        }
+
+        return Results.Unauthorized();
+    }
+
+    db.RefreshTokens.Add(NewRefreshToken(newToken, user.Id, existing.TenantId, existing.SessionId, ctx));
     await db.SaveChangesAsync();
+    if (tx is not null)
+    {
+        await tx.CommitAsync();
+    }
 
     return Results.Ok(newToken);
-});
+}).AllowAnonymous().RequireRateLimiting("auth");
 
-// Logout endpoint (revoke)
-app.MapPost("/api/auth/logout", async (
-    LogoutRequest req,
-    UserManager<IdentityUser> users,
-    ICurrentUser current,
-    ITenantContextAccessor tenantContextAccessor,
-    CrmDbContext db,
-    HttpContext ctx) =>
+// Logout endpoint: ends the session of the presented token, not the user's other devices
+app.MapPost("/api/auth/logout", async (LogoutRequest req, UserSessionService sessions, SandboxWorkspaceService workspaces, HttpContext ctx) =>
 {
-    var userId = current.UserId;
-    if (string.IsNullOrEmpty(userId)) return Results.Unauthorized();
-
-    var tenantContext = tenantContextAccessor.Current;
-    if (tenantContext is null)
+    if (UserSessionService.GetSessionId(ctx.User) is not Guid sessionId)
     {
-        return Results.BadRequest("Tenant could not be resolved.");
+        return Results.Unauthorized();
     }
 
-    var all = db.RefreshTokens.Where(r => r.UserId == userId && r.TenantId == tenantContext.TenantId && !r.IsRevoked);
-    if (db.Database.IsInMemory())
-    {
-        var now = DateTime.UtcNow;
-        await foreach (var token in all.AsAsyncEnumerable())
-        {
-            token.IsRevoked = true;
-            token.RevokedAtUtc = now;
-            token.RevokedByIp = ctx.Connection.RemoteIpAddress?.ToString();
-        }
-    }
-    else
-    {
-        await all.ExecuteUpdateAsync(s => s
-            .SetProperty(x => x.IsRevoked, true)
-            .SetProperty(x => x.RevokedAtUtc, DateTime.UtcNow)
-            .SetProperty(x => x.RevokedByIp, ctx.Connection.RemoteIpAddress?.ToString()));
-    }
-
-    await db.SaveChangesAsync();
+    await sessions.RevokeAsync(sessionId, ctx.Connection.RemoteIpAddress?.ToString());
+    await EndWorkspaceAsync(ctx, workspaces);
     return Results.NoContent();
 }).RequireAuthorization();
 
@@ -955,6 +1034,13 @@ if (!app.Environment.IsEnvironment("Testing"))
 {
     api.WithApiVersionSet(app.NewApiVersionSet().HasApiVersion(new ApiVersion(1, 0)).Build()).MapToApiVersion(new ApiVersion(1, 0));
 }
+
+// Protected data is neither cached on the server nor kept by browsers and proxies.
+api.AddEndpointFilter(async (context, next) =>
+{
+    context.HttpContext.Response.Headers.CacheControl = "private, no-store";
+    return await next(context);
+});
 
 api.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 api.MapHealthChecks("/health/ready").AllowAnonymous();
@@ -984,7 +1070,7 @@ api.MapGet("/search", async (
     }
 
     const int maxPerGroup = 8;
-    var pattern = $"{query}%";
+    var pattern = $"%{query}%";
     var isNpgsql = db.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true;
 
     IQueryable<Company> companyQuery = db.Companies.AsNoTracking().Where(c => c.TenantId == tenantId);
@@ -999,8 +1085,7 @@ api.MapGet("/search", async (
             || (c.Address != null && EF.Functions.ILike(c.Address, pattern)));
 
         contactQuery = contactQuery.Where(c =>
-            EF.Functions.ILike(c.FirstName, pattern)
-            || EF.Functions.ILike(c.LastName, pattern)
+            EF.Functions.ILike(c.FirstName + " " + c.LastName, pattern)
             || (c.Email != null && EF.Functions.ILike(c.Email, pattern))
             || (c.Phone != null && EF.Functions.ILike(c.Phone, pattern)));
 
@@ -1016,8 +1101,7 @@ api.MapGet("/search", async (
             || (c.Address != null && EF.Functions.Like(c.Address, pattern)));
 
         contactQuery = contactQuery.Where(c =>
-            EF.Functions.Like(c.FirstName, pattern)
-            || EF.Functions.Like(c.LastName, pattern)
+            EF.Functions.Like(c.FirstName + " " + c.LastName, pattern)
             || (c.Email != null && EF.Functions.Like(c.Email, pattern))
             || (c.Phone != null && EF.Functions.Like(c.Phone, pattern)));
 
@@ -1041,7 +1125,7 @@ api.MapGet("/search", async (
     var deals = await dealQuery
         .OrderBy(d => d.Title)
         .Take(maxPerGroup)
-        .Select(d => new SearchResultDto("deal", d.Id, d.Title, d.Amount > 0 ? $"{d.Amount:C0} {d.Currency}" : d.Currency, 1d, $"/deals/{d.Id}"))
+        .Select(d => new SearchResultDto("deal", d.Id, d.Title, Crm.UI.Components.Money.Format(d.Amount, d.Currency), 1d, $"/deals/{d.Id}"))
         .ToListAsync(ct);
 
     var grouped = new SearchGroupResultDto(companies, contacts, deals);
@@ -1083,7 +1167,7 @@ api.MapGet("/companies", async (
 {
     var res = await companies.SearchAsync(request, industry, ct);
     return Results.Ok(res);
-}).CacheOutput("companies");
+});
 
 // Distinct industries for filter menu
 api.MapGet("/companies/industries", async (
@@ -1108,10 +1192,10 @@ api.MapGet("/companies/industries", async (
         .ToListAsync();
 
     return Results.Ok(list);
-}).CacheOutput("industries");
+});
 
 // Attachments download
-app.MapGet("/attachments/{id:guid}", async (Guid id, CrmDbContext db, IAttachmentService svc, IOptions<Crm.Infrastructure.Files.AttachmentStorageOptions> options) =>
+app.MapGet("/attachments/{id:guid}", async (Guid id, HttpContext ctx, CrmDbContext db, IAttachmentService svc, IOptions<Crm.Infrastructure.Files.AttachmentStorageOptions> options) =>
 {
     var entity = await db.Attachments.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
     if (entity is null) return Results.NotFound();
@@ -1120,27 +1204,25 @@ app.MapGet("/attachments/{id:guid}", async (Guid id, CrmDbContext db, IAttachmen
     var maxName = options.Value.MaxFileNameLength > 0 ? options.Value.MaxFileNameLength : 120;
     var rawName = string.IsNullOrWhiteSpace(entity.FileName) ? id.ToString() : entity.FileName;
     var fileName = Crm.Infrastructure.Files.LocalFileStorage.SanitizeFileName(rawName, maxName);
+    ctx.Response.Headers.CacheControl = "private, no-store";
     return Results.Stream(stream, contentType: contentType, fileDownloadName: fileName);
-}).RequireAuthorization().RequireRateLimiting("api");
+}).RequireAuthorization(Permissions.Attachments_Read).RequireRateLimiting("api");
 
 // Health endpoints (readiness)
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready").AllowAnonymous();
 
 // SignalR hub
-app.MapHub<NotificationsHub>("/hubs/notifications");
+app.MapHub<NotificationsHub>("/hubs/notifications", o => o.CloseOnAuthenticationExpiration = true);
 
 // Test notification endpoint (dev only)
 if (app.Environment.IsDevelopment())
 {
-    app.MapPost("/api/dev/notify", async (INotificationService notifSvc, IHubContext<NotificationsHub> hub, string? message, string? severity) =>
+    app.MapPost("/api/dev/notify", async (INotificationService notifications, ITenantProvider tenant, string? message, string? severity) =>
     {
-        var msg = message ?? "Test notification";
-        var sev = severity ?? "Info";
-        await notifSvc.AddAsync(msg, sev);
-        await hub.Clients.All.SendAsync("notify", new { Title = "CRM", Body = msg, Severity = sev });
+        await notifications.PublishAsync(tenant.TenantId, null, "CRM", message ?? "Test notification", severity ?? "Info");
         return Results.Ok(new { message = "Notification sent" });
-    }).AllowAnonymous();
+    }).RequireAuthorization("RequireAdmin");
 }
 
 // Ensure static web assets endpoints are anonymous
@@ -1149,6 +1231,123 @@ app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
 app.Run();
+
+void ConfigureCookie(CookieBuilder cookie, string name)
+{
+    cookie.HttpOnly = true;
+    cookie.SameSite = SameSiteMode.Strict;
+    cookie.Path = "/";
+    if (isDeployed)
+    {
+        // The __Host- prefix makes browsers require Secure and bind the cookie to this exact host, so one
+        // tenant's subdomain cannot set or receive another's session.
+        cookie.Name = $"__Host-BlazorCrm.{name}";
+        cookie.SecurePolicy = CookieSecurePolicy.Always;
+    }
+    else
+    {
+        cookie.Name = $"BlazorCrm.{name}";
+        cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    }
+}
+
+static bool IsPageConnection(PathString path)
+    => (path.StartsWithSegments("/_blazor", out var rest) || path.StartsWithSegments("/hubs/notifications", out rest)) && rest.Value is null or "" or "/";
+
+static bool IsHealthProbe(HttpContext ctx)
+    => ctx.Request.Path.StartsWithSegments("/health") || ctx.Request.Path.StartsWithSegments("/api/health");
+
+// Leaving a temporary demo workspace deletes it. For every other user this does nothing.
+static async Task EndWorkspaceAsync(HttpContext ctx, SandboxWorkspaceService workspaces)
+{
+    if (CurrentWorkspace(ctx) is { } workspace)
+    {
+        await workspaces.EndAsync(workspace.TenantId, workspace.UserId);
+    }
+}
+
+// The session check of this request has found it in the database.
+static (Guid TenantId, string UserId)? CurrentWorkspace(HttpContext ctx)
+    => ctx.User.HasClaim(c => c.Type == TenantClaims.SandboxExpires)
+        && ctx.User.GetActiveTenantId() is Guid tenantId
+        && ctx.User.FindFirstValue(ClaimTypes.NameIdentifier) is { } userId
+        ? (tenantId, userId)
+        : null;
+
+static async Task StartWebSessionAsync(HttpContext ctx, IdentityUser user, TenantContext tenant, AuthenticationProperties properties, SignInManager<IdentityUser> signIn, UserSessionService sessions)
+{
+    if (UserSessionService.GetSessionId(ctx.User) is Guid replaced)
+    {
+        // The new cookie replaces this session, so a later sign-out could no longer reach it.
+        await sessions.RevokeAsync(replaced, ctx.Connection.RemoteIpAddress?.ToString());
+    }
+
+    var claims = new List<Claim>
+    {
+        new(TenantClaims.TenantId, tenant.TenantId.ToString()),
+        new(TenantClaims.TenantSlug, tenant.TenantSlug),
+        new(UserSessionService.SessionClaim, (await sessions.StartAsync(user, tenant.TenantId, ctx.RequestAborted)).ToString())
+    };
+
+    if (!string.IsNullOrWhiteSpace(tenant.TenantName))
+    {
+        claims.Add(new(TenantClaims.TenantName, tenant.TenantName));
+    }
+
+    await signIn.SignInWithClaimsAsync(user, properties, claims);
+}
+
+static async Task<IdentityUser?> CheckCredentialsAsync(UserManager<IdentityUser> users, SignInManager<IdentityUser> signIn, string? userName, string? password)
+{
+    if (string.IsNullOrWhiteSpace(userName) || string.IsNullOrWhiteSpace(password))
+    {
+        return null;
+    }
+
+    var user = await users.FindByEmailAsync(userName) ?? await users.FindByNameAsync(userName);
+    return user is not null && (await signIn.CheckPasswordSignInAsync(user, password, lockoutOnFailure: true)).Succeeded ? user : null;
+}
+
+static RefreshToken NewRefreshToken(LoginResponse token, string userId, Guid tenantId, Guid sessionId, HttpContext ctx) => new()
+{
+    Id = Guid.NewGuid(),
+    UserId = userId,
+    TenantId = tenantId,
+    SessionId = sessionId,
+    TokenHash = JwtTokenService.HashRefresh(token.RefreshToken),
+    ExpiresAtUtc = DateTime.UtcNow.AddDays(14),
+    CreatedAtUtc = DateTime.UtcNow,
+    CreatedByIp = ctx.Connection.RemoteIpAddress?.ToString(),
+    UserAgent = ctx.Request.Headers.UserAgent.ToString()
+};
+
+// Uses up a refresh token. The database decides, so of several concurrent callers only one succeeds.
+static async Task<bool> TryRotateAsync(CrmDbContext db, Guid tokenId, string replacedByHash, HttpContext ctx)
+{
+    var active = db.RefreshTokens.Where(r => r.Id == tokenId && !r.IsRevoked);
+    var now = DateTime.UtcNow;
+    var ip = ctx.Connection.RemoteIpAddress?.ToString();
+    if (!db.Database.IsInMemory())
+    {
+        return await active.ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.IsRevoked, true)
+            .SetProperty(x => x.RevokedAtUtc, now)
+            .SetProperty(x => x.RevokedByIp, ip)
+            .SetProperty(x => x.ReplacedByHash, replacedByHash)) == 1;
+    }
+
+    if (await active.AsTracking().FirstOrDefaultAsync() is not { } token)
+    {
+        return false;
+    }
+
+    token.IsRevoked = true;
+    token.RevokedAtUtc = now;
+    token.RevokedByIp = ip;
+    token.ReplacedByHash = replacedByHash;
+    await db.SaveChangesAsync();
+    return true;
+}
 
 static async Task EnsureQuartzSchemaAsync(string connStr, Microsoft.Extensions.Logging.ILogger logger, string contentRoot, string? configuredPath)
 {

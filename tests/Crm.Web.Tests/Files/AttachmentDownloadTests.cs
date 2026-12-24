@@ -61,7 +61,7 @@ namespace Crm.Web.Tests.Files
         private static async Task SeedAsync(IServiceProvider services, Guid tenantId)
         {
             using var scope = services.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<CrmDbContext>();
+            await using var db = scope.ServiceProvider.SystemDb();
             await db.Database.EnsureCreatedAsync();
 
             if (!await db.Tenants.AnyAsync(t => t.Id == tenantId))
@@ -76,6 +76,8 @@ namespace Crm.Web.Tests.Files
             {
                 user = new IdentityUser { UserName = "admin@local", Email = "admin@local", EmailConfirmed = true };
                 await userManager.CreateAsync(user, "Admin123$");
+                await scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>().CreateAsync(new IdentityRole("User"));
+                await userManager.AddToRoleAsync(user, "User");
             }
 
             var claims = await userManager.GetClaimsAsync(user);
@@ -137,12 +139,14 @@ namespace Crm.Web.Tests.Files
             Guid attachmentId;
             await using (var scope = factory.Services.CreateAsyncScope())
             {
-                var db = scope.ServiceProvider.GetRequiredService<CrmDbContext>();
+                await using var db = scope.ServiceProvider.SystemDb();
                 var storage = scope.ServiceProvider.GetRequiredService<IFileStorage>();
                 await using var content = new MemoryStream(Encoding.UTF8.GetBytes("hello"));
 
                 var blobRef = await storage.SaveAsync(content, "Report 2026.txt", "text/plain", factory.TenantId, "demo", CancellationToken.None);
 
+                var company = new Company { Id = Guid.NewGuid(), TenantId = factory.TenantId, Name = "Acme" };
+                db.Companies.Add(company);
                 var attachment = new Attachment
                 {
                     Id = Guid.NewGuid(),
@@ -150,8 +154,8 @@ namespace Crm.Web.Tests.Files
                     FileName = "Report 2026.txt",
                     ContentType = "text/plain",
                     BlobRef = blobRef,
-                    RelatedTo = Crm.Domain.Enums.RelatedToType.Deal,
-                    RelatedId = Guid.NewGuid()
+                    RelatedTo = Crm.Domain.Enums.RelatedToType.Company,
+                    RelatedId = company.Id
                 };
 
                 await db.Attachments.AddAsync(attachment);

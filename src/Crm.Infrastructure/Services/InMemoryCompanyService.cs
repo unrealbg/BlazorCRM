@@ -49,7 +49,7 @@ namespace Crm.Infrastructure.Services
 
             var total = ordered.Count();
             var items = ordered.Skip((page - 1) * pageSize).Take(pageSize)
-                .Select(c => new Crm.Application.Companies.Queries.CompanyListItem(c.Id, c.Name, c.Industry))
+                .Select(c => new Crm.Application.Companies.Queries.CompanyListItem(c.Id, c.Name, c.Industry, c.Address))
                 .ToList();
 
             return Task.FromResult(new PagedResult<Crm.Application.Companies.Queries.CompanyListItem>(items, total, page, pageSize));

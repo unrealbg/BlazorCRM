@@ -1,28 +1,36 @@
-﻿@inject Crm.Web.Services.ThemeState Theme
 <!doctype html>
-<html lang="en" class="h-full scroll-smooth @(Theme.IsDark ? "dark" : string.Empty)">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>BlazorCRM - Signature UI v0.3</title>
-  <meta name="description" content="Compact header, sticky full-height sidebar, and footer for a premium CRM shell."/>
-  <HeadOutlet />
   <base href="/" />
-  <AntiforgeryToken />
-
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <meta name="description" content="BlazorCRM: companies, contacts, deals and tasks in one compact workspace." />
   <link rel="icon" type="image/png" href="favicon.png" />
-
   <link rel="stylesheet" href="css/site.css" />
   <link rel="stylesheet" href="css/app.css" />
-</head>
-<body class="min-h-svh bg-gradient-to-br from-slate-50 via-white to-slate-100 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-slate-800 dark:text-slate-100 @(Theme.IsDark ? "dark" : string.Empty)">
-  <AppShell />
-
+  @* Not deferred: it selects the light or dark theme before the first paint. *@
   <script src="js/app.js"></script>
-  <script src="_framework/blazor.web.js"></script>
+  <HeadOutlet @rendermode="PageMode" />
+</head>
+<body>
+  @if (PageMode is null)
+  {
+    <Routes />
+  }
+  else
+  {
+    <AppShell />
+    @* Filled by app.js, so it must not belong to a rendered component. *@
+    <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+    <script src="_framework/blazor.web.js"></script>
+  }
 </body>
 </html>
 
+@code {
+  [CascadingParameter]
+  HttpContext HttpContext { get; set; } = default!;
 
+  // Public pages are plain HTML. An anonymous visitor does not get a connection to the server.
+  IComponentRenderMode? PageMode => HttpContext.AcceptsInteractiveRouting() ? InteractiveServer : null;
+}

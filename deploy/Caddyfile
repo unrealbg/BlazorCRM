@@ -1,0 +1,42 @@
+{
+	admin off
+	persist_config off
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			idle 30s
+		}
+	}
+}
+
+(crm) {
+	tls {$CADDY_TLS}
+	header {
+		-Server
+		-Via
+	}
+
+	# The readiness check asks the database and has no request limit, so it stays inside.
+	@health path /health /health/* /api/health /api/health/*
+	respond @health 404
+
+	# Uploads travel over the page's WebSocket, not in a request body.
+	request_body {
+		max_size 1MB
+	}
+
+	# Caddy replaces X-Forwarded-For from the client and keeps the host, which selects the tenant.
+	reverse_proxy {args[0]}:8080
+}
+
+{$DEMO_SLUG}.{$BASE_DOMAIN} {
+	import crm demo-app
+}
+
+{$PRIVATE_SLUG}.{$BASE_DOMAIN} {
+	@outside not remote_ip {$PRIVATE_ALLOWED_IPS}
+	respond @outside "This address is not allowed." 403
+
+	import crm private-app
+}

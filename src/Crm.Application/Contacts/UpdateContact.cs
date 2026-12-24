@@ -27,8 +27,15 @@ namespace Crm.Application.Contacts
 
         public async Task<bool> Handle(UpdateContact r, CancellationToken ct)
         {
-            var c = new Contact { Id = r.Id, FirstName = r.FirstName, LastName = r.LastName, Email = r.Email, Phone = r.Phone, Position = r.Position, CompanyId = r.CompanyId, Tags = (r.Tags ?? Array.Empty<string>()).ToList() };
-            await _svc.UpsertAsync(c, ct);
+            var current = await _svc.GetByIdAsync(r.Id, ct);
+            current.FirstName = r.FirstName;
+            current.LastName = r.LastName;
+            current.Email = r.Email;
+            current.Phone = r.Phone;
+            current.Position = r.Position;
+            current.CompanyId = r.CompanyId;
+            current.Tags = (r.Tags ?? Array.Empty<string>()).ToList();
+            await _svc.UpsertAsync(current, ct);
             return true;
         }
     }

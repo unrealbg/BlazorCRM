@@ -1,22 +1,71 @@
 @page "/activities"
-@using Crm.UI.Components
 @using Crm.Application.Services
+@using Crm.Contracts.Paging
+@using Crm.Web.Services
+@inject IActivityService Service
+@inject RecordLinks Links
 
-<h1 class="text-2xl font-semibold mb-4">Activities</h1>
+<PageTitle>Activities - BlazorCRM</PageTitle>
 
-<div class="card p-4">
-  @if (_loading)
+<div class="page-head">
+  <div>
+    <h1>Activities</h1>
+    <p class="meta">The latest calls, meetings, emails and notes</p>
+  </div>
+</div>
+
+<div class="filters">
+  <select class="select" aria-label="Type" @bind="_type" @bind:after="LoadAsync">
+    <option value="">All types</option>
+    @foreach (var t in Enum.GetValues<ActivityType>())
+    {
+      <option value="@t.ToString()">@t</option>
+    }
+  </select>
+  <select class="select" aria-label="Status" @bind="_status" @bind:after="LoadAsync">
+    <option value="">All statuses</option>
+    @foreach (var s in Enum.GetValues<ActivityStatus>())
+    {
+      <option value="@s.ToString()">@s</option>
+    }
+  </select>
+</div>
+
+<div class="card">
+  @if (_items is null)
   {
-    <div>Loading...</div>
-  }
-  else if (!_items.Any())
-  {
-    <div class="text-slate-500">No activities</div>
+    <div class="loading" role="status"><span class="sr-only">Loading</span><UiSkeleton Style="height:32px" /><UiSkeleton Style="height:32px" /></div>
   }
   else
   {
-    <ActivityTimeline Items="_items" />
+    <div class="card-body"><ActivityTimeline Items="_items" /></div>
   }
 </div>
 
+@code {
+  private List<ActivityTimelineItem>? _items;
+  private string? _type;
+  private string? _status;
 
+  protected override Task OnInitializedAsync() => LoadAsync();
+
+  private async Task LoadAsync()
+  {
+    var found = await Service.GetPageAsync(
+      new PagedRequest { Page = 1, PageSize = 50, SortBy = nameof(Crm.Domain.Entities.Activity.DueAt), SortDir = "desc" },
+      type: Enum.TryParse<ActivityType>(_type, out var type) ? type : null,
+      status: Enum.TryParse<ActivityStatus>(_status, out var status) ? status : null);
+    var links = await Links.FindAsync(found.Items.Select(a => a.RelatedId));
+    _items = found.Items
+      .Select(a => (Activity: a, Link: a.RelatedId is Guid id ? links.GetValueOrDefault(id) : null))
+      .Select(x => new ActivityTimelineItem(
+        Icon: x.Activity.Type.ToString(),
+        Title: string.IsNullOrWhiteSpace(x.Activity.Notes) ? x.Activity.Type.ToString() : x.Activity.Notes,
+        WhenUtc: x.Activity.DueAt,
+        Status: x.Activity.Status.ToString(),
+        LinkHref: x.Link?.Href,
+        LinkLabel: x.Link?.Title,
+        Id: x.Activity.Id))
+      .ToList();
+  }
+}

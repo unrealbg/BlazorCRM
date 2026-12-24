@@ -4,7 +4,7 @@ namespace Crm.Application.Companies.Queries
     using MediatR;
     using Crm.Application.Services;
 
-    public sealed record CompanyListItem(Guid Id, string Name, string? Industry);
+    public sealed record CompanyListItem(Guid Id, string Name, string? Industry, string? Address);
 
     public sealed record SearchCompanies(PagedRequest Request, string? Industry)
         : IRequest<PagedResult<CompanyListItem>>;

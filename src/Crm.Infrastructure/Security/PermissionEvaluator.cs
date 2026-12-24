@@ -16,7 +16,7 @@ namespace Crm.Infrastructure.Security
         {
             ["Admin"] = AllPermissions,
             ["Manager"] = AllPermissions,
-            ["User"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            ["User"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Permissions.Attachments_Read }
         };
 
         public bool HasPermission(ClaimsPrincipal user, string permission)

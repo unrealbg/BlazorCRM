@@ -15,7 +15,8 @@ namespace Crm.Infrastructure.Persistence
         {
             var optionsBuilder = new DbContextOptionsBuilder<CrmDbContext>();
             var connectionString = Environment.GetEnvironmentVariable("CRM_DB_CONNECTION")
-                ?? "Host=localhost;Port=5432;Database=blazor_crm;Username=postgres;Password=postgres";
+                // Enough for "migrations add", which never connects. "database update" needs the variable.
+                ?? "Host=localhost;Database=blazor_crm";
 
             optionsBuilder.UseNpgsql(connectionString);
             return new CrmDbContext(optionsBuilder.Options, new NullTenantProvider());

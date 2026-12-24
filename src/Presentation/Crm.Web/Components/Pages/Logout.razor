@@ -1,15 +1,32 @@
 @page "/logout"
 @attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@layout PublicLayout
 
-<div class="max-w-xl mx-auto card p-4 mt-20">
-    <h2 class="text-lg font-semibold mb-2">Sign out</h2>
-    <p class="text-sm text-slate-500 mb-4">Confirm sign out to end your session.</p>
+<PageTitle>Sign out - BlazorCRM</PageTitle>
 
-    <form method="post" action="/auth/logout">
-        <AntiforgeryToken />
-        <div class="flex items-center gap-2">
-            <button type="submit" class="btn btn-primary">Sign out</button>
-            <a class="btn btn-muted" href="/">Cancel</a>
-        </div>
-    </form>
-</div>
+<main class="card public-card">
+  <Brand />
+  @if (IsWorkspace)
+  {
+    <h1>Leave the demo?</h1>
+    <p class="meta">Your workspace is deleted now, with everything you added to it.</p>
+  }
+  else
+  {
+    <h1>Sign out?</h1>
+    <p class="meta">This ends your session on this device.</p>
+  }
+  <form method="post" action="/auth/logout" class="form-actions">
+    <AntiforgeryToken />
+    <a class="btn" href="/">Cancel</a>
+    <button type="submit" class="btn btn-primary">@(IsWorkspace ? "Leave" : "Sign out")</button>
+  </form>
+</main>
+
+@code {
+  [CascadingParameter]
+  HttpContext HttpContext { get; set; } = default!;
+
+  private bool IsWorkspace => HttpContext.User.HasClaim(c => c.Type == Crm.Application.Common.Multitenancy.TenantClaims.SandboxExpires);
+}

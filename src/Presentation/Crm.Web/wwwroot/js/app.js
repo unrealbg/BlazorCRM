@@ -1,430 +1,221 @@
 (function () {
-  const qs = (s) => document.querySelector(s);
-  const qsa = (s) => Array.from(document.querySelectorAll(s));
+  "use strict";
+  const byId = (id) => document.getElementById(id);
 
+  // ---- Theme ----
   function setTheme(isDark, persist) {
-    if (persist) {
-      localStorage.setItem("theme", isDark ? "dark" : "light");
-    }
+    if (persist) localStorage.setItem("theme", isDark ? "dark" : "light");
     const root = document.documentElement;
     root.classList.toggle("dark", isDark);
-    root.dataset.theme = isDark ? "dark" : "light";
     root.style.colorScheme = isDark ? "dark" : "light";
-    if (document.body) {
-      document.body.classList.toggle("dark", isDark);
-      document.body.dataset.theme = isDark ? "dark" : "light";
-    }
   }
 
   function getThemePreference() {
     const saved = localStorage.getItem("theme");
     if (saved === "dark" || saved === "light") return saved;
-    return window.matchMedia("(prefers-color-scheme: dark)").matches
-      ? "dark"
-      : "light";
+    return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   }
 
-  function applyTheme() {
-    const pref = getThemePreference();
-    setTheme(pref === "dark", false);
-  }
+  setTheme(getThemePreference() === "dark", false);
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () =>
+    setTheme(getThemePreference() === "dark", false),
+  );
 
-  function toggleTheme() {
-    const isDark = document.documentElement.classList.contains("dark");
-    setTheme(!isDark, true);
-  }
+  // ---- Dialogs ----
+  // Every dialog has data-dialog and a button with data-close. Listeners are on the document, because
+  // Blazor replaces the prerendered elements when the page becomes interactive.
+  const focusable = "a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex='0']";
+  const openDialog = () => [...document.querySelectorAll("[data-dialog]:not(.hidden)")].pop();
+  let opener = null;
 
   function openModal(id) {
-    const el = qs("#" + id);
-    if (el) el.classList.remove("hidden");
+    const dialog = byId(id);
+    if (!dialog) return;
+    dialog.classList.remove("hidden");
+    (dialog.querySelector("input,select,textarea") ?? dialog.querySelector(focusable))?.focus();
   }
+
   function closeModal(id) {
-    const el = qs("#" + id);
-    if (el) el.classList.add("hidden");
+    byId(id)?.classList.add("hidden");
   }
 
-  let searchOverlayEl = null;
-  let searchOverlayInput = null;
-  let searchOverlayPanel = null;
-  function openSearchOverlay() {
-    searchOverlayEl = searchOverlayEl || qs("#searchOverlay");
-    searchOverlayInput = searchOverlayInput || qs("#searchOverlayInput");
-    searchOverlayPanel = searchOverlayPanel || qs("#searchOverlayResults");
-    if (!searchOverlayEl || !searchOverlayInput || !searchOverlayPanel) return;
-    searchOverlayEl.classList.remove("hidden");
-    searchOverlayInput.focus();
-    searchOverlayInput.select();
-  }
-  function closeSearchOverlay() {
-    if (!searchOverlayEl || !searchOverlayPanel) return;
-    searchOverlayEl.classList.add("hidden");
-    searchOverlayPanel.classList.add("hidden");
-    searchOverlayPanel.innerHTML = "";
-  }
-  function showToast(text, kind) {
-    const wrap = qs("#toasts");
-    if (!wrap) return;
-    const div = document.createElement("div");
-    div.className = "card px-3 py-2 text-sm";
-    div.textContent = text;
-    wrap.appendChild(div);
-    setTimeout(() => div.remove(), 2500);
-  }
-
-  const subs = new Map();
-  function publish(name, detail) {
-    window.dispatchEvent(new CustomEvent(name, { detail }));
-  }
-  function subscribe(name, dotNetRef, method) {
-    const key = name + ":" + Math.random().toString(36).slice(2);
-    const handler = (e) => {
-      try {
-        dotNetRef.invokeMethodAsync(method, e.detail ?? null);
-      } catch {
-        /* no-op */
-      }
-    };
-    window.addEventListener(name, handler);
-    subs.set(key, { name, handler });
-    return key;
-  }
-  function unsubscribe(key) {
-    const s = subs.get(key);
-    if (!s) return;
-    window.removeEventListener(s.name, s.handler);
-    subs.delete(key);
-  }
-
-  function ensureSidebarBackdrop() {
-    let ov = qs("#sidebar-backdrop");
-    if (!ov) {
-      ov = document.createElement("div");
-      ov.id = "sidebar-backdrop";
-      ov.className = "fixed inset-0 bg-black/40 z-40";
-      ov.addEventListener("click", closeSidebar);
-      document.body.appendChild(ov);
-    }
-    return ov;
-  }
-
-  function isDesktop() {
-    return window.matchMedia("(min-width: 1024px)").matches; // lg breakpoint
-  }
-
-  function openSidebar() {
-    const sb = qs("#sidebar");
-    if (!sb) return;
-    sb.classList.remove("hidden");
-    sb.classList.add("flex");
-    sb.classList.add("is-open");
-    if (!isDesktop()) {
-      const ov = ensureSidebarBackdrop();
-      ov.style.display = "block";
-      document.body.style.overflow = "hidden";
-    }
-  }
-  function closeSidebar() {
-    const sb = qs("#sidebar");
-    if (!sb) return;
-    sb.classList.remove("is-open");
-    sb.classList.add("hidden");
-    sb.classList.remove("flex");
-    const ov = qs("#sidebar-backdrop");
-    if (ov) ov.style.display = "none";
-    document.body.style.overflow = "";
-  }
-  function toggleSidebar() {
-    const sb = qs("#sidebar");
-    if (!sb) return;
-    const isHidden = sb.classList.contains("hidden");
-    if (isHidden) openSidebar();
-    else closeSidebar();
-  }
-
-  function wireSidebarAutoClose() {
-    const container = qs("#sidebar");
-    if (!container) return;
-    container.addEventListener("click", (e) => {
-      const a = e.target.closest("a");
-      if (!a) return;
-      if (!isDesktop()) {
-        setTimeout(closeSidebar, 0);
-      }
-    });
-  }
-
-  function wireUserMenu() {
-    const btn = qs("#userMenuBtn");
-    const menu = qs("#userMenu");
-    if (!btn || !menu) return;
-
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      menu.classList.toggle("hidden");
-    });
-
-    document.addEventListener("click", (e) => {
-      if (menu.classList.contains("hidden")) return;
-      if (e.target.closest("#userMenu") || e.target.closest("#userMenuBtn"))
-        return;
-      menu.classList.add("hidden");
-    });
-  }
-
-  function wireNotifications() {
-    // Notifications now handled by NotificationsPanel.razor component
-  }
-
-  function wireSearchShortcut() {
-    document.addEventListener(
-      "keydown",
-      (e) => {
-        const isMac = navigator.platform.toUpperCase().includes("MAC");
-        const combo = isMac
-          ? e.metaKey && e.shiftKey && e.key.toLowerCase() === "k"
-          : e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "k";
-        if (combo) {
-          e.preventDefault();
-          e.stopPropagation();
-          openSearchOverlay();
-        }
-      },
-      true,
-    );
-  }
-
-  function wireSearch(input, panel, options) {
-    if (!input || !panel) return () => {};
-
-    let items = [];
-    let selected = -1;
-    let timer = null;
-    let controller = null;
-
-    const close = () => {
-      panel.classList.add("hidden");
-      panel.innerHTML = "";
-      items = [];
-      selected = -1;
-      options?.onClose?.();
-    };
-
-    const createRow = (item, idx, sectionItems) => {
-      const row = document.createElement("div");
-      row.className =
-        "crm-search-row px-3 py-2 rounded-lg cursor-pointer flex flex-col gap-1 " +
-        (idx === selected ? "bg-white/60 dark:bg-slate-700/50" : "");
-      row.dataset.url = item.url;
-      row.innerHTML = `<div class="text-sm font-medium">${item.title}</div><div class="text-xs text-slate-500">${item.subtitle ?? item.type}</div>`;
-      row.addEventListener("mouseenter", () => {
-        selected = idx;
-        renderGrouped(sectionItems);
-      });
-      row.addEventListener("mousedown", (e) => {
-        e.preventDefault();
-        window.location.href = item.url;
-        if (options?.closeOnSelect) close();
-      });
-      return row;
-    };
-
-    const renderGrouped = (grouped) => {
-      panel.innerHTML = "";
-
-      const sections = [
-        { key: "companies", title: "Companies" },
-        { key: "contacts", title: "Contacts" },
-        { key: "deals", title: "Deals" },
-      ];
-
-      const allItems = sections.flatMap((s) => grouped?.[s.key] ?? []);
-      if (!allItems.length) {
-        panel.innerHTML =
-          '<div class="px-3 py-2 text-sm text-slate-500">No results</div>';
-        panel.classList.remove("hidden");
-        return;
-      }
-
-      let index = 0;
-      sections.forEach((section) => {
-        const sectionItems = grouped?.[section.key] ?? [];
-        if (!sectionItems.length) return;
-        const header = document.createElement("div");
-        header.className = "crm-search-group";
-        header.textContent = section.title;
-        panel.appendChild(header);
-        sectionItems.forEach((item) => {
-          panel.appendChild(createRow(item, index, grouped));
-          index += 1;
-        });
-      });
-
-      panel.classList.remove("hidden");
-    };
-
-    const fetchResults = async (q) => {
-      if (q.length < 2) {
-        close();
-        return;
-      }
-      try {
-        if (controller) controller.abort();
-        controller = new AbortController();
-        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, {
-          credentials: "include",
-          signal: controller.signal,
-        });
-        if (!res.ok) {
-          close();
-          return;
-        }
-        items = await res.json();
-        const flatItems =
-          (items?.companies ?? []).length +
-          (items?.contacts ?? []).length +
-          (items?.deals ?? []).length;
-        selected = flatItems > 0 ? 0 : -1;
-        renderGrouped(items);
-      } catch {
-        close();
-      }
-    };
-
-    input.addEventListener("input", () => {
-      const q = input.value.trim();
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => fetchResults(q), 300);
-    });
-
-    input.addEventListener("keydown", (e) => {
-      if (panel.classList.contains("hidden")) return;
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        const flatCount =
-          (items?.companies ?? []).length +
-          (items?.contacts ?? []).length +
-          (items?.deals ?? []).length;
-        selected = Math.min(flatCount - 1, selected + 1);
-        renderGrouped(items);
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        selected = Math.max(0, selected - 1);
-        renderGrouped(items);
-      } else if (e.key === "Enter") {
-        const flattened = [
-          ...(items?.companies ?? []),
-          ...(items?.contacts ?? []),
-          ...(items?.deals ?? []),
-        ];
-        if (selected >= 0 && flattened[selected]) {
-          window.location.href = flattened[selected].url;
-          if (options?.closeOnSelect) close();
-        }
-      } else if (e.key === "Escape") {
-        if (options?.onEscape) {
-          options.onEscape();
-        } else {
-          close();
-        }
-      }
-    });
-
-    return close;
-  }
-
-  function wireSearchOverlay() {
-    searchOverlayEl = qs("#searchOverlay");
-    searchOverlayInput = qs("#searchOverlayInput");
-    searchOverlayPanel = qs("#searchOverlayResults");
-    if (!searchOverlayEl || !searchOverlayInput || !searchOverlayPanel) return;
-
-    const close = () => {
-      closeSearchOverlay();
-    };
-    const closeSearch = wireSearch(searchOverlayInput, searchOverlayPanel, {
-      closeOnSelect: true,
-      onEscape: close,
-    });
-
-    searchOverlayEl.addEventListener("click", (e) => {
-      if (e.target.closest("[data-search-close]")) {
-        closeSearch();
-        close();
-      }
-    });
-
-    const openBtn = qs("#openSearchOverlay");
-    if (openBtn) {
-      openBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        openSearchOverlay();
-      });
-    }
-  }
-
-  window.applyTheme = applyTheme;
-  window.toggleTheme = toggleTheme;
-  window.setTheme = setTheme;
-  window.getThemePreference = getThemePreference;
-  window.openModal = openModal;
-  window.closeModal = closeModal;
-  window.openSearchOverlay = openSearchOverlay;
-  window.showToast = showToast;
-  window.toggleSidebar = toggleSidebar;
-  window.openSidebar = openSidebar;
-  window.closeSidebar = closeSidebar;
-  window.publish = publish;
-  window.subscribe = subscribe;
-  window.unsubscribe = unsubscribe;
-
-  // Mobile nav drawer escape key handler
-  let escapeKeyHandler = null;
-  window.addGlobalEscapeListener = function(dotNetRef) {
-    if (escapeKeyHandler) return;
-    
-    escapeKeyHandler = (e) => {
-      if (e.key === 'Escape' || e.keyCode === 27) {
-        try {
-          dotNetRef.invokeMethodAsync('HandleEscapeKey');
-        } catch {
-          /* no-op */
-        }
-      }
-    };
-    document.addEventListener('keydown', escapeKeyHandler);
-  };
-  
-  window.removeGlobalEscapeListener = function() {
-    if (escapeKeyHandler) {
-      document.removeEventListener('keydown', escapeKeyHandler);
-      escapeKeyHandler = null;
-    }
-  };
-
-  applyTheme();
-  document.addEventListener("DOMContentLoaded", () => {
-    wireSidebarAutoClose();
-    wireUserMenu();
-    wireNotifications();
-    wireSearchShortcut();
-    wireSearchOverlay();
-    const year = document.getElementById("year");
-    if (year) year.textContent = new Date().getFullYear();
-
-    window.addEventListener("resize", () => {
-      if (isDesktop()) {
-        const ov = qs("#sidebar-backdrop");
-        if (ov) ov.style.display = "none";
-        document.body.style.overflow = "";
-      }
-    });
+  document.addEventListener("focusin", (e) => {
+    if (!e.target.closest("[data-dialog]")) opener = e.target;
   });
 
-  const media = window.matchMedia("(prefers-color-scheme: dark)");
-  media.addEventListener("change", (e) => {
-    const saved = localStorage.getItem("theme");
-    if (!saved) {
-      setTheme(e.matches, false);
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+      if (!byId("searchOverlay")) return;
+      e.preventDefault();
+      openSearch();
+      return;
     }
+
+    const dialog = openDialog();
+    if (e.key === "Escape") {
+      if (dialog) dialog.querySelector("button[data-close]")?.click();
+      else closeMenus(null, true);
+    } else if (e.key === "Tab" && dialog) {
+      const items = [...dialog.querySelectorAll(focusable)].filter((el) => el.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const inside = items.includes(document.activeElement);
+      if (e.shiftKey ? !inside || document.activeElement === first : !inside || document.activeElement === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    }
+  });
+
+  // ---- Account menu ----
+  function closeMenus(except, refocus) {
+    document.querySelectorAll("details[data-menu][open]").forEach((menu) => {
+      if (menu === except) return;
+      menu.open = false;
+      if (refocus) menu.querySelector("summary")?.focus();
+    });
+  }
+
+  document.addEventListener("click", (e) => {
+    closeMenus(e.target.closest(".menu-item") ? null : e.target.closest("details[data-menu]"), false);
+
+    if (e.target.closest("[data-skip]")) {
+      // With <base href="/"> a plain #main link would leave the page.
+      e.preventDefault();
+      byId("main")?.focus();
+    } else if (e.target.closest("#openSearchOverlay")) {
+      openSearch();
+    } else if (e.target.closest("#searchOverlay [data-close], #searchOverlay a")) {
+      closeModal("searchOverlay");
+    }
+  });
+
+  // ---- Search ----
+  let timer = null;
+  let request = null;
+
+  function openSearch() {
+    openModal("searchOverlay");
+    byId("searchOverlayInput")?.select();
+  }
+
+  function message(text) {
+    const div = document.createElement("div");
+    div.className = "search-note";
+    div.textContent = text;
+    return div;
+  }
+
+  // Names are user data: always set as text, never as HTML.
+  function resultLink(item) {
+    const link = document.createElement("a");
+    link.className = "search-hit";
+    link.href = item.url;
+    const title = document.createElement("span");
+    title.className = "strong";
+    title.textContent = item.title;
+    const subtitle = document.createElement("span");
+    subtitle.className = "meta";
+    subtitle.textContent = item.subtitle ?? "";
+    link.append(title, subtitle);
+    return link;
+  }
+
+  async function search(text) {
+    const results = byId("searchOverlayResults");
+    request?.abort();
+    if (!results) return;
+    if (text.length < 2) {
+      results.replaceChildren();
+      return;
+    }
+
+    const current = (request = new AbortController());
+    try {
+      const response = await fetch(`/api/search?q=${encodeURIComponent(text)}`, { signal: current.signal });
+      if (!response.ok) {
+        results.replaceChildren(message(response.status === 429 ? "Too many searches. Try again in a minute." : "Search is not available right now."));
+        return;
+      }
+
+      const found = await response.json();
+      const nodes = [];
+      for (const [key, title] of [["companies", "Companies"], ["contacts", "Contacts"], ["deals", "Deals"]]) {
+        if (!found[key]?.length) continue;
+        const heading = document.createElement("div");
+        heading.className = "search-group";
+        heading.textContent = title;
+        nodes.push(heading, ...found[key].map(resultLink));
+      }
+      results.replaceChildren(...(nodes.length ? nodes : [message(`Nothing found for "${text}"`)]));
+    } catch (error) {
+      if (error.name !== "AbortError") results.replaceChildren(message("Search is not available right now."));
+    }
+  }
+
+  document.addEventListener("input", (e) => {
+    if (e.target.id !== "searchOverlayInput") return;
+    clearTimeout(timer);
+    timer = setTimeout(() => search(e.target.value.trim()), 250);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    const overlay = e.target.closest?.("#searchOverlay");
+    if (!overlay || !["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
+    const input = byId("searchOverlayInput");
+    const hits = [...overlay.querySelectorAll(".search-hit")];
+    if (e.key === "Enter") {
+      if (e.target === input) hits[0]?.click();
+      return;
+    }
+
+    e.preventDefault();
+    const next = hits.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1);
+    if (next < 0) input.focus();
+    else hits[Math.min(next, hits.length - 1)]?.focus();
+  });
+
+  // ---- Messages ----
+  function showToast(text, kind) {
+    const toast = document.createElement("div");
+    toast.className = kind === "error" ? "toast toast-bad" : "toast";
+    toast.textContent = text;
+    byId("toasts")?.appendChild(toast);
+    setTimeout(() => toast.remove(), kind === "error" ? 7000 : 3500);
+  }
+
+  // The message is shown by the page that loads next.
+  function reloadWithToast(text) {
+    sessionStorage.setItem("toast", text);
+    location.reload();
+  }
+
+  Object.assign(window, { setTheme, getThemePreference, openModal, closeModal, showToast, reloadWithToast });
+
+  // The public demo limits its open pages. A page that gets no connection still shows its content, but its buttons do nothing.
+  new PerformanceObserver((list) => {
+    if (list.getEntries().some((e) => e.responseStatus === 429 && e.name.includes("/_blazor/"))) {
+      showToast("The demo is busy, so this page is not interactive. Please try again in a few minutes.", "error");
+    }
+  }).observe({ type: "resource", buffered: true });
+
+  // Focus goes back to the control that opened a dialog.
+  document.addEventListener("DOMContentLoaded", () => {
+    const pending = sessionStorage.getItem("toast");
+    if (pending) {
+      sessionStorage.removeItem("toast");
+      showToast(pending);
+    }
+
+    let wasOpen = false;
+    new MutationObserver(() => {
+      const isOpen = !!openDialog();
+      if (wasOpen && !isOpen && opener?.isConnected && (document.activeElement === document.body || document.activeElement?.closest("[data-dialog]"))) {
+        opener.focus();
+      }
+      wasOpen = isOpen;
+      document.body.classList.toggle("dialog-open", isOpen);
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
   });
 })();

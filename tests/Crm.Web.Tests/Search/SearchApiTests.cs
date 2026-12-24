@@ -53,7 +53,7 @@ namespace Crm.Web.Tests.Search
         private static async Task SeedAsync(IServiceProvider services, Guid tenantId, Guid otherTenantId)
         {
             using var scope = services.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<CrmDbContext>();
+            await using var db = scope.ServiceProvider.SystemDb();
             await db.Database.EnsureCreatedAsync();
 
             db.Tenants.Add(new Tenant { Id = tenantId, Name = "Demo", Slug = "demo" });

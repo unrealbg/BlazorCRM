@@ -1,0 +1,18 @@
+@using System.Security.Claims
+@using Crm.Application.Common.Multitenancy
+
+<span class="avatar" aria-hidden="true">@Initials(Name(User))</span>
+
+@code {
+  [Parameter, EditorRequired]
+  public ClaimsPrincipal User { get; set; } = default!;
+
+  public static string Name(ClaimsPrincipal? user)
+    => user?.FindFirst(TenantClaims.DisplayName)?.Value ?? user?.Identity?.Name ?? "Signed out";
+
+  public static string Initials(string name)
+  {
+    var parts = name.Split('@')[0].Split([' ', '.', '-', '_'], StringSplitOptions.RemoveEmptyEntries);
+    return string.Concat(parts.Take(2).Select(p => char.ToUpperInvariant(p[0])));
+  }
+}

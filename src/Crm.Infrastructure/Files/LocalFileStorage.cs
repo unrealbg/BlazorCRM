@@ -22,15 +22,12 @@ namespace Crm.Infrastructure.Files
                 : (_options.MaxFileSizeBytes > 0 ? _options.MaxFileSizeBytes : 10 * 1024 * 1024);
             _maxFileNameLength = _options.MaxFileNameLength > 0 ? _options.MaxFileNameLength : 120;
 
-            var baseRoot = env.WebRootPath ?? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
-            var configured = _options.UploadsRootPath;
-            var root = string.IsNullOrWhiteSpace(configured)
-                ? Path.Combine(baseRoot, "uploads")
-                : (Path.IsPathRooted(configured)
-                    ? configured
-                    : Path.Combine(env.ContentRootPath ?? Directory.GetCurrentDirectory(), configured));
+            _root = ResolveRoot(_options.UploadsRootPath, env.ContentRootPath);
+            if (IsInsideWebRoot(_root, env.ContentRootPath, env.WebRootPath))
+            {
+                throw new InvalidOperationException("Attachments:UploadsRootPath must be outside the public web root.");
+            }
 
-            _root = Path.GetFullPath(root);
             _rootPrefix = _root.EndsWith(Path.DirectorySeparatorChar)
                 ? _root
                 : _root + Path.DirectorySeparatorChar;
@@ -39,7 +36,25 @@ namespace Crm.Infrastructure.Files
             Directory.CreateDirectory(_root);
         }
 
-        public async Task<string> SaveAsync(Stream content, string fileName, string contentType, Guid tenantId, string tenantSlug, CancellationToken ct)
+        public static string ResolveRoot(string? configured, string? contentRoot)
+        {
+            var path = string.IsNullOrWhiteSpace(configured) ? AttachmentStorageOptions.DefaultUploadsRootPath : configured;
+            return Path.GetFullPath(Path.Combine(string.IsNullOrEmpty(contentRoot) ? Directory.GetCurrentDirectory() : contentRoot, path));
+        }
+
+        public static bool IsInsideWebRoot(string root, string? contentRoot, string? webRoot)
+        {
+            // WebRootPath is empty when the folder does not exist yet; it would still be served once created.
+            var publicRoot = string.IsNullOrEmpty(webRoot)
+                ? Path.Combine(string.IsNullOrEmpty(contentRoot) ? Directory.GetCurrentDirectory() : contentRoot, "wwwroot")
+                : webRoot;
+            var relative = Path.GetRelativePath(Path.GetFullPath(publicRoot), root);
+            return !Path.IsPathRooted(relative)
+                && relative != ".."
+                && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        }
+
+        public async Task<string> SaveAsync(Stream content, string fileName, string contentType, Guid tenantId, string tenantSlug, CancellationToken ct, long? maxBytes = null)
         {
             ValidateContentType(contentType);
 
@@ -52,8 +67,17 @@ namespace Crm.Infrastructure.Files
             var dir = Path.GetDirectoryName(fullPath) ?? _root;
             Directory.CreateDirectory(dir);
 
-            using var fs = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-            await CopyToAsyncWithLimit(content, fs, ct);
+            try
+            {
+                await using var fs = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+                await CopyToAsyncWithLimit(content, fs, Math.Min(_maxUploadBytes, maxBytes ?? _maxUploadBytes), ct);
+            }
+            catch
+            {
+                File.Delete(fullPath);
+                throw;
+            }
+
             return relativePath.Replace(Path.DirectorySeparatorChar, '/');
         }
 
@@ -75,6 +99,26 @@ namespace Crm.Infrastructure.Files
 
             return Task.CompletedTask;
         }
+
+        public Task DeleteFolderAsync(string tenantSlug, CancellationToken ct)
+        {
+            // Exactly one level below the root: neither the root itself nor a path inside another folder.
+            if (string.IsNullOrWhiteSpace(tenantSlug) || tenantSlug != SanitizeSegment(tenantSlug) || tenantSlug.Trim('.').Length == 0)
+            {
+                throw new AttachmentStorageException("Invalid attachment folder.", StatusCodes.Status400BadRequest);
+            }
+
+            var folder = GetFullPathFromRelative(tenantSlug);
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public IReadOnlyList<string> GetFolders()
+            => Directory.EnumerateDirectories(_root).Select(d => Path.GetFileName(d)).ToList();
 
         private string GetFullPathFromRelative(string relativePath)
         {
@@ -130,17 +174,16 @@ namespace Crm.Infrastructure.Files
                 var allowed = new HashSet<string>(_options.AllowedContentTypes, StringComparer.OrdinalIgnoreCase);
                 if (!allowed.Contains(contentType))
                 {
-                    throw new AttachmentStorageException("Attachment content type is not allowed.", StatusCodes.Status415UnsupportedMediaType);
+                    throw new AttachmentStorageException("This content type is not allowed. Use PDF, image, text, CSV, Word or Excel files.", StatusCodes.Status415UnsupportedMediaType);
                 }
             }
         }
 
-        private async Task CopyToAsyncWithLimit(Stream source, Stream destination, CancellationToken ct)
+        private async Task CopyToAsyncWithLimit(Stream source, Stream destination, long max, CancellationToken ct)
         {
-            var max = _maxUploadBytes;
             if (max > 0 && source.CanSeek && source.Length > max)
             {
-                throw new AttachmentStorageException($"Attachment exceeds max size of {max} bytes.", StatusCodes.Status413PayloadTooLarge);
+                throw new AttachmentStorageException($"The file exceeds the size limit of {max / 1024d / 1024d:0.#} MB.", StatusCodes.Status413PayloadTooLarge);
             }
 
             var buffer = new byte[81920];
@@ -151,7 +194,7 @@ namespace Crm.Infrastructure.Files
                 total += read;
                 if (max > 0 && total > max)
                 {
-                    throw new AttachmentStorageException($"Attachment exceeds max size of {max} bytes.", StatusCodes.Status413PayloadTooLarge);
+                    throw new AttachmentStorageException($"The file exceeds the size limit of {max / 1024d / 1024d:0.#} MB.", StatusCodes.Status413PayloadTooLarge);
                 }
 
                 await destination.WriteAsync(buffer.AsMemory(0, read), ct);

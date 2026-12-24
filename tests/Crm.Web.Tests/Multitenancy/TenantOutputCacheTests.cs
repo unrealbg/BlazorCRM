@@ -35,7 +35,6 @@ namespace Crm.Web.Tests.Multitenancy
                         ["Tenancy:DefaultTenantName"] = "Demo",
                         ["Tenancy:BaseDomain"] = "crm.yourdomain.com",
                         ["Tenancy:DevHostSuffix"] = "localhost",
-                        ["OutputCache:EnableInTesting"] = "true",
                         ["Jwt:Key"] = "TEST_KEY_01234567890123456789012345678901",
                         ["Jwt:Issuer"] = "BlazorCrm",
                         ["Jwt:Audience"] = "BlazorCrmClients"
@@ -55,7 +54,7 @@ namespace Crm.Web.Tests.Multitenancy
         private static async Task SeedAsync(IServiceProvider services, Guid tenant1Id, Guid tenant2Id)
         {
             using var scope = services.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<CrmDbContext>();
+            await using var db = scope.ServiceProvider.SystemDb();
             await db.Database.EnsureCreatedAsync();
 
             db.Tenants.Add(new Tenant { Id = tenant1Id, Name = "Demo", Slug = "demo" });
@@ -129,7 +128,7 @@ namespace Crm.Web.Tests.Multitenancy
         }
 
         [Fact]
-        public async Task Cached_Companies_Are_Tenant_Isolated()
+        public async Task Repeated_Requests_Are_Tenant_Isolated_And_Not_Cached()
         {
             var factory = new TestWebApplicationFactory();
             await SeedAsync(factory.Services, factory.Tenant1Id, factory.Tenant2Id);
@@ -146,9 +145,9 @@ namespace Crm.Web.Tests.Multitenancy
             var t1Total = t1Doc.RootElement.GetProperty("totalCount").GetInt32();
             Assert.Equal(1, t1Total);
 
-            var t1Cached = await client.GetAsync("/api/companies?page=1&pageSize=50");
-            Assert.Equal(HttpStatusCode.OK, t1Cached.StatusCode);
-            Assert.True(t1Cached.Headers.Age.HasValue);
+            var t1Again = await client.GetAsync("/api/companies?page=1&pageSize=50");
+            Assert.Equal(HttpStatusCode.OK, t1Again.StatusCode);
+            AssertNotCached(t1Again);
 
             await AuthenticateAsync(client, "tenant2.localhost", "admin2@local");
             var t2Res = await client.GetAsync("/api/companies?page=1&pageSize=50");
@@ -157,13 +156,13 @@ namespace Crm.Web.Tests.Multitenancy
             var t2Total = t2Doc.RootElement.GetProperty("totalCount").GetInt32();
             Assert.Equal(1, t2Total);
 
-            var t2Cached = await client.GetAsync("/api/companies?page=1&pageSize=50");
-            Assert.Equal(HttpStatusCode.OK, t2Cached.StatusCode);
-            Assert.True(t2Cached.Headers.Age.HasValue);
+            var t2Again = await client.GetAsync("/api/companies?page=1&pageSize=50");
+            Assert.Equal(HttpStatusCode.OK, t2Again.StatusCode);
+            AssertNotCached(t2Again);
         }
 
         [Fact]
-        public async Task Cache_Reused_Within_Same_Tenant()
+        public async Task Repeated_Request_Sees_New_Data()
         {
             var factory = new TestWebApplicationFactory();
             await SeedAsync(factory.Services, factory.Tenant1Id, factory.Tenant2Id);
@@ -178,11 +177,23 @@ namespace Crm.Web.Tests.Multitenancy
             var first = await client.GetAsync("/api/companies?page=1&pageSize=50");
             Assert.Equal(HttpStatusCode.OK, first.StatusCode);
 
+            await using (var scope = factory.Services.CreateAsyncScope())
+            await using (var db = scope.ServiceProvider.SystemDb())
+            {
+                db.Companies.Add(new Company { Id = Guid.NewGuid(), Name = "Added later", TenantId = factory.Tenant1Id });
+                await db.SaveChangesAsync();
+            }
+
             var second = await client.GetAsync("/api/companies?page=1&pageSize=50");
             Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+            AssertNotCached(second);
+            Assert.Contains("Added later", await second.Content.ReadAsStringAsync());
+        }
 
-            // OutputCache adds Age only for cached responses; second request should be cached.
-            Assert.True(second.Headers.Age.HasValue);
+        private static void AssertNotCached(HttpResponseMessage response)
+        {
+            Assert.False(response.Headers.Age.HasValue);
+            Assert.True(response.Headers.CacheControl?.NoStore);
         }
     }
 }

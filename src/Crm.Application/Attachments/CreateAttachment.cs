@@ -3,8 +3,11 @@ namespace Crm.Application.Attachments
     using FluentValidation;
     using MediatR;
     using Crm.Application.Services;
+    using Crm.Application.Security;
+    using Crm.Application.Common.Behaviors;
     using Crm.Domain.Enums;
 
+    [RequiresPermission(Permissions.Attachments_Write)]
     public sealed record CreateAttachment(Stream Content, string FileName, string ContentType, RelatedToType RelatedTo, Guid? RelatedId) : IRequest<Guid>;
 
     public sealed class CreateAttachmentValidator : AbstractValidator<CreateAttachment>

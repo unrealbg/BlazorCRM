@@ -20,7 +20,7 @@ namespace Crm.Web.Components
         [Inject]
         IJSRuntime JS { get; set; } = default!;
 
-        bool _sheetOpen;
+        Modal? _modal;
         bool _busy;
         QuickAddMode _mode = QuickAddMode.Activity;
 
@@ -77,8 +77,14 @@ namespace Crm.Web.Components
             _relatedId = null;
         }
 
-        void OpenSheet() => _sheetOpen = true;
-        void CloseSheet() => _sheetOpen = false;
+        void OpenSheet() => _modal?.Show();
+
+        /// <summary>Loads the page again, because it may list what was just added.</summary>
+        async Task FinishAsync(string message)
+        {
+            _modal?.Hide();
+            await JS.InvokeVoidAsync("reloadWithToast", message);
+        }
 
         void SetMode(QuickAddMode mode) => _mode = mode;
 
@@ -110,9 +116,8 @@ namespace Crm.Web.Components
                     ActivityStatus.Pending,
                     _activity.Notes?.Trim()));
 
-                await JS.InvokeVoidAsync("showToast", "Activity added.");
                 _activity.Reset();
-                CloseSheet();
+                await FinishAsync("Activity added.");
             }
             catch (Exception ex)
             {
@@ -148,9 +153,8 @@ namespace Crm.Web.Components
                     ActivityStatus.Pending,
                     _note.Notes?.Trim()));
 
-                await JS.InvokeVoidAsync("showToast", "Note added.");
                 _note.Reset();
-                CloseSheet();
+                await FinishAsync("Note added.");
             }
             catch (Exception ex)
             {
@@ -191,9 +195,8 @@ namespace Crm.Web.Components
                     TaskPriority.Medium,
                     Crm.Domain.Enums.TaskStatus.Todo));
 
-                await JS.InvokeVoidAsync("showToast", "Task added.");
                 _task.Reset();
-                CloseSheet();
+                await FinishAsync("Task added.");
             }
             catch (Exception ex)
             {

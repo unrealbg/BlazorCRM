@@ -1,18 +1,13 @@
 namespace Crm.Web.Tests.Performance
 {
-    using Crm.Application.Common.Multitenancy;
     using Crm.Contracts.Paging;
+    using Crm.Infrastructure.Multitenancy;
     using Crm.Infrastructure.Persistence;
     using Crm.Infrastructure.Services;
     using Microsoft.EntityFrameworkCore;
 
     public class PagingTests
     {
-        private sealed class TestTenantProvider : ITenantProvider
-        {
-            public Guid TenantId { get; set; }
-        }
-
         [Fact]
         public async Task Company_Search_Paging_Is_Stable()
         {
@@ -21,7 +16,7 @@ namespace Crm.Web.Tests.Performance
                 .UseInMemoryDatabase($"crm-test-{Guid.NewGuid()}")
                 .Options;
 
-            await using var db = new CrmDbContext(options, new TestTenantProvider { TenantId = tenantId });
+            await using var db = new CrmDbContext(options, new SystemTenantProvider(tenantId));
 
             for (var i = 0; i < 25; i++)
             {
@@ -38,7 +33,7 @@ namespace Crm.Web.Tests.Performance
 
             await db.SaveChangesAsync();
 
-            var svc = new EfCompanyService(db);
+            var svc = new EfCompanyService(new TenantDbContextFactory(options, new SystemTenantProvider(tenantId)), storage: null!);
             var page1 = await svc.SearchAsync(new PagedRequest
             {
                 Page = 1,
@@ -69,7 +64,7 @@ namespace Crm.Web.Tests.Performance
                 .UseInMemoryDatabase($"crm-test-{Guid.NewGuid()}")
                 .Options;
 
-            await using var db = new CrmDbContext(options, new TestTenantProvider { TenantId = tenantId });
+            await using var db = new CrmDbContext(options, new SystemTenantProvider(tenantId));
 
             for (var i = 0; i < 25; i++)
             {
@@ -86,7 +81,7 @@ namespace Crm.Web.Tests.Performance
 
             await db.SaveChangesAsync();
 
-            var svc = new EfCompanyService(db);
+            var svc = new EfCompanyService(new TenantDbContextFactory(options, new SystemTenantProvider(tenantId)), storage: null!);
             var request = new PagedRequest
             {
                 Page = 1,
@@ -114,12 +109,12 @@ namespace Crm.Web.Tests.Performance
                 .UseInMemoryDatabase($"crm-test-{Guid.NewGuid()}")
                 .Options;
 
-            await using var db = new CrmDbContext(options, new TestTenantProvider { TenantId = tenantId });
+            await using var db = new CrmDbContext(options, new SystemTenantProvider(tenantId));
             db.Companies.Add(new Crm.Domain.Entities.Company { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Alpha" });
             db.Companies.Add(new Crm.Domain.Entities.Company { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Zulu" });
             await db.SaveChangesAsync();
 
-            var svc = new EfCompanyService(db);
+            var svc = new EfCompanyService(new TenantDbContextFactory(options, new SystemTenantProvider(tenantId)), storage: null!);
             var asc = await svc.SearchAsync(new PagedRequest
             {
                 Page = 1,

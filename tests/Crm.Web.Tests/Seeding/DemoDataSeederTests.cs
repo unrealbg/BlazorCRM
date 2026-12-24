@@ -47,10 +47,28 @@ namespace Crm.Web.Tests.Seeding
             await DemoDataSeeder.SeedAsync(sp);
 
             Assert.Equal(1, await db.Pipelines.CountAsync());
-            Assert.Equal(4, await db.Stages.CountAsync());
-            Assert.Equal(2, await db.Companies.CountAsync());
-            Assert.Equal(2, await db.Contacts.CountAsync());
-            Assert.Equal(2, await db.Deals.CountAsync());
+            Assert.Equal(5, await db.Stages.CountAsync());
+            Assert.Equal(14, await db.Companies.CountAsync());
+            Assert.Equal(25, await db.Contacts.CountAsync());
+            Assert.Equal(37, await db.Deals.CountAsync());
+            Assert.Equal(20, await db.Activities.CountAsync());
+            Assert.Equal(16, await db.Tasks.CountAsync());
+        }
+
+        [Fact]
+        public async Task Seeding_Leaves_A_Tenant_With_Records_Alone()
+        {
+            var tenantId = Guid.NewGuid();
+            using var sp = BuildServices(tenantId);
+            await using var db = sp.SystemDb(tenantId);
+            db.Tenants.Add(new Tenant { Id = tenantId, Name = "Demo", Slug = "demo" });
+            db.Companies.Add(new Company { TenantId = tenantId, Name = "Own company" });
+            await db.SaveChangesAsync();
+
+            await DemoDataSeeder.SeedAsync(sp);
+
+            Assert.Equal("Own company", (await db.Companies.SingleAsync()).Name);
+            Assert.Equal(0, await db.Deals.CountAsync());
         }
 
         [Fact]

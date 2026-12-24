@@ -1,0 +1,20 @@
+@if (IsLoading)
+{
+  <div class="card loading" role="status"><span class="sr-only">Loading</span><UiSkeleton Style="height:22px;width:40%" /><UiSkeleton Style="height:90px" /></div>
+}
+else
+{
+  <h1 class="sr-only">Not found</h1>
+  <div class="card"><UiEmptyState Title="@($"This {Kind} does not exist")" Description="It may have been deleted."><a class="btn" href="@ListHref">Back to the list</a></UiEmptyState></div>
+}
+
+@code {
+  [Parameter]
+  public bool IsLoading { get; set; }
+
+  [Parameter, EditorRequired]
+  public string Kind { get; set; } = string.Empty;
+
+  [Parameter, EditorRequired]
+  public string ListHref { get; set; } = string.Empty;
+}

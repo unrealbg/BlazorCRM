@@ -18,6 +18,7 @@ namespace Crm.Application.Security
 
         public const string Pipelines_Write = "Pipelines.Write";
 
+        public const string Attachments_Read = "Attachments.Read";
         public const string Attachments_Write = "Attachments.Write";
     }
 }

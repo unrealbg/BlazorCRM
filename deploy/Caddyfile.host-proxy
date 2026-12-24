@@ -1,0 +1,53 @@
+# Used with compose.host-proxy.yaml, behind the proxy of the server. The same rules as in Caddyfile, without certificates.
+{
+	admin off
+	persist_config off
+	auto_https off
+	servers {
+		protocols h1
+		# The address of the visitor comes from the proxy of the server, and from nobody else.
+		trusted_proxies static {$HOST_PROXY_ADDRESS}/32
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+		timeouts {
+			read_header 10s
+			idle 30s
+		}
+	}
+}
+
+(crm) {
+	header {
+		-Server
+		-Via
+	}
+
+	# Without HTTPS on the way in, sign-in cookies would travel unprotected. Also stops callers that skip the proxy.
+	@plain not header X-Forwarded-Proto https
+	respond @plain "HTTPS is required." 400
+
+	# The readiness check asks the database and has no request limit, so it stays inside.
+	@health path /health /health/* /api/health /api/health/*
+	respond @health 404
+
+	# Uploads travel over the page's WebSocket, not in a request body.
+	request_body {
+		max_size 1MB
+	}
+
+	# The applications trust one hop, so they get exactly one address.
+	reverse_proxy {args[0]}:8080 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+
+http://{$DEMO_SLUG}.{$BASE_DOMAIN} {
+	import crm demo-app
+}
+
+http://{$PRIVATE_SLUG}.{$BASE_DOMAIN} {
+	@outside not client_ip {$PRIVATE_ALLOWED_IPS}
+	respond @outside "This address is not allowed." 403
+
+	import crm private-app
+}

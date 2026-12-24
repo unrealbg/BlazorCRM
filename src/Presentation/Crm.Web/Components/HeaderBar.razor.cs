@@ -1,6 +1,5 @@
 namespace Crm.Web.Components
 {
-    using Crm.Application.Notifications;
     using Microsoft.AspNetCore.Components;
     using Microsoft.JSInterop;
     using System;
@@ -16,19 +15,23 @@ namespace Crm.Web.Components
         [Inject] 
         IJSRuntime JS { get; set; } = default!;
 
-        [CascadingParameter] 
-        IServiceProvider Services { get; set; } = default!;
+        [Inject]
+        Crm.Web.Services.ThemeState Theme { get; set; } = default!;
 
         [Inject]
-        INotificationService NotificationService { get; set; } = default!;
+        Crm.Web.Services.NotificationsService NotificationService { get; set; } = default!;
 
         [Inject]
         Crm.Web.Services.MobileNavState MobileNav { get; set; } = default!;
+
         protected override async Task OnInitializedAsync()
         {
             _cts = new CancellationTokenSource();
+            NotificationService.Changed += OnNotificationsChanged;
             await UpdateUnreadCountAsync();
         }
+
+        private void OnNotificationsChanged() => InvokeAsync(UpdateUnreadCountAsync);
 
         private async Task UpdateUnreadCountAsync()
         {
@@ -45,12 +48,10 @@ namespace Crm.Web.Components
             }
         }
 
-        Task ToggleSidebar() => JS.InvokeVoidAsync("toggleSidebar").AsTask();
-        Task OpenPalette() => JS.InvokeVoidAsync("openPalette").AsTask();
-
-        void ToggleMobileNav()
+        async Task ToggleTheme()
         {
-            MobileNav.Toggle();
+            Theme.Set(!Theme.IsDark);
+            await JS.InvokeVoidAsync("setTheme", Theme.IsDark, true);
         }
 
         async Task OpenQuickCreate()
@@ -69,6 +70,7 @@ namespace Crm.Web.Components
 
         public void Dispose()
         {
+            NotificationService.Changed -= OnNotificationsChanged;
             _cts?.Cancel();
             _cts?.Dispose();
         }

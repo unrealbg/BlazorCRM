@@ -1,34 +1,41 @@
 namespace Crm.Infrastructure.Services
 {
     using System.Text;
+    using Crm.Application.Files;
+    using Crm.Application.Security;
     using Crm.Application.Services;
     using Crm.Contracts.Paging;
     using Crm.Domain.Entities;
+    using Crm.Domain.Enums;
     using Crm.Infrastructure.Persistence;
     using Microsoft.EntityFrameworkCore;
 
     public class EfContactService : IContactService
     {
-        private readonly CrmDbContext _db;
+        private readonly IDbContextFactory<CrmDbContext> _contexts;
+        private readonly IFileStorage _storage;
+        private readonly IMutationAuthorizer _authorizer;
 
-        public EfContactService(CrmDbContext db)
+        public EfContactService(IDbContextFactory<CrmDbContext> contexts, IFileStorage storage, IMutationAuthorizer authorizer)
         {
-            _db = db;
+            _contexts = contexts;
+            _storage = storage;
+            _authorizer = authorizer;
         }
 
         public async Task<PagedResult<Contact>> SearchAsync(
             PagedRequest request,
             CancellationToken ct = default)
         {
-            IQueryable<Contact> q = _db.Contacts.AsNoTracking();
+            await using var db = _contexts.CreateDbContext();
+            IQueryable<Contact> q = db.Contacts.AsNoTracking();
             if (!string.IsNullOrWhiteSpace(request.Search))
             {
-                var s = request.Search.Trim();
+                var s = request.Search.Trim().ToLowerInvariant();
                 q = q.Where(c =>
-                    EF.Functions.Like(c.FirstName, $"%{s}%") ||
-                    EF.Functions.Like(c.LastName, $"%{s}%") ||
-                    (c.Email != null && EF.Functions.Like(c.Email, $"%{s}%")) ||
-                    (c.Phone != null && EF.Functions.Like(c.Phone, $"%{s}%"))
+                    (c.FirstName + " " + c.LastName).ToLower().Contains(s) ||
+                    (c.Email != null && c.Email.ToLower().Contains(s)) ||
+                    (c.Phone != null && c.Phone.ToLower().Contains(s))
                 );
             }
 
@@ -56,49 +63,54 @@ namespace Crm.Infrastructure.Services
 
         public async Task<Contact> GetByIdAsync(Guid id, CancellationToken ct = default)
         {
-            var entity = await _db.Contacts.FindAsync(new object?[] { id }, ct) ?? throw new KeyNotFoundException("Contact not found");
+            await using var db = _contexts.CreateDbContext();
+            var entity = await db.Contacts.FindAsync(new object?[] { id }, ct) ?? throw new KeyNotFoundException("Contact not found");
             return entity;
         }
 
         public async Task<Contact> UpsertAsync(Contact contact, CancellationToken ct = default)
         {
+            await using var db = _contexts.CreateDbContext();
             if (contact.Id == Guid.Empty)
             {
                 contact.Id = Guid.NewGuid();
-                await _db.Contacts.AddAsync(contact, ct);
+                await db.Contacts.AddAsync(contact, ct);
             }
             else
             {
-                var existing = await _db.Contacts.AsTracking().FirstOrDefaultAsync(c => c.Id == contact.Id, ct);
+                var existing = await db.Contacts.AsTracking().FirstOrDefaultAsync(c => c.Id == contact.Id, ct);
                 if (existing is null)
                 {
-                    await _db.Contacts.AddAsync(contact, ct);
+                    throw new KeyNotFoundException("Contact not found");
                 }
-                else
-                {
-                    _db.Entry(existing).CurrentValues.SetValues(contact);
-                    existing.Tags = contact.Tags;
-                }
+
+                db.Entry(existing).CurrentValues.SetValues(contact);
+                existing.Tags = contact.Tags;
             }
-            await _db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(ct);
             return contact;
         }
 
         public async Task<int> BulkAddTagAsync(IEnumerable<Guid> ids, string tag, CancellationToken ct = default)
         {
+            await using var db = _contexts.CreateDbContext();
             var idList = ids.Distinct().ToList();
-            var contacts = await _db.Contacts.Where(c => idList.Contains(c.Id)).ToListAsync(ct);
+            var contacts = await db.Contacts.Where(c => idList.Contains(c.Id)).ToListAsync(ct);
             foreach (var c in contacts)
             {
                 if (!c.Tags.Any(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)))
                     c.Tags.Add(tag);
             }
-            await _db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(ct);
             return contacts.Count;
         }
 
         public async Task<int> ImportCsvAsync(Stream csvStream, CancellationToken ct = default)
         {
+            // Saving asks only for the right to write contacts.
+            await _authorizer.EnsureAsync([Permissions.Contacts_Import], ct);
+
+            await using var db = _contexts.CreateDbContext();
             using var reader = new StreamReader(csvStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
             _ = await reader.ReadLineAsync();
             var toAdd = new List<Contact>();
@@ -127,8 +139,8 @@ namespace Crm.Infrastructure.Services
 
             if (toAdd.Count > 0)
             {
-                await _db.Contacts.AddRangeAsync(toAdd, ct);
-                await _db.SaveChangesAsync(ct);
+                await db.Contacts.AddRangeAsync(toAdd, ct);
+                await db.SaveChangesAsync(ct);
             }
 
             return toAdd.Count;
@@ -136,14 +148,15 @@ namespace Crm.Infrastructure.Services
 
         public async Task<bool> DeleteAsync(Guid id, CancellationToken ct = default)
         {
-            var entity = await _db.Contacts.FindAsync(new object?[] { id }, ct);
+            await using var db = _contexts.CreateDbContext();
+            var entity = await db.Contacts.FindAsync(new object?[] { id }, ct);
             if (entity is null)
             {
                 return false;
             }
 
-            _db.Contacts.Remove(entity);
-            await _db.SaveChangesAsync(ct);
+            db.Contacts.Remove(entity);
+            await db.SaveDeletionAsync(_storage, RelatedToType.Contact, id, ct);
 
             return true;
         }

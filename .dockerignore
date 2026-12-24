@@ -1,0 +1,15 @@
+# Only what the image needs. New files stay out until they are listed here.
+*
+!global.json
+!Directory.Build.props
+!src/
+!deploy/caddy/
+**/bin/
+**/obj/
+**/node_modules/
+**/App_Data/
+**/wwwroot/uploads/
+**/.env
+**/*.user
+**/appsettings.Development.json
+src/Background/

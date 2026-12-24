@@ -1,0 +1,86 @@
+@page "/welcome"
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@layout PublicLayout
+@using Crm.Application.Common.Multitenancy
+@using Microsoft.Extensions.Options
+@inject NavigationManager Nav
+@inject IOptions<DemoOptions> Demo
+
+<PageTitle>BlazorCRM demo</PageTitle>
+
+<header class="public-head"><Brand /></header>
+<main class="landing">
+  <div class="landing-text">
+    @if (Notice is { } notice)
+    {
+      <p class="notice" role="status"><Icon Name="warning" />@notice</p>
+    }
+    <h1>A small CRM you can walk through in two minutes</h1>
+    <p class="lead">Companies, contacts, a sales pipeline, tasks and activities in one compact workspace, built with Blazor and PostgreSQL.</p>
+    @if (!Demo.Value.OffersSandbox)
+    {
+      <form method="post" action="/auth/demo">
+        <AntiforgeryToken />
+        <button type="submit" class="btn btn-primary btn-large">Try demo<Icon Name="arrow" /></button>
+      </form>
+      <p class="meta">No sign-up. The demo is read-only, and every person and company in it is invented.</p>
+    }
+    else if (HasWorkspace)
+    {
+      <div class="actions">
+        <a class="btn btn-primary btn-large" href="/">Continue in your workspace<Icon Name="arrow" /></a>
+        <form method="post" action="/auth/sandbox">
+          <AntiforgeryToken />
+          <input type="hidden" name="fresh" value="1" />
+          <button type="submit" class="btn btn-large">Start a new one</button>
+        </form>
+      </div>
+      <p class="meta">A new workspace starts with fresh sample data. Your current one is deleted with everything you added.</p>
+    }
+    else
+    {
+      <div class="actions">
+        <form method="post" action="/auth/sandbox">
+          <AntiforgeryToken />
+          <button type="submit" class="btn btn-primary btn-large">Try demo<Icon Name="arrow" /></button>
+        </form>
+        <form method="post" action="/auth/demo">
+          <AntiforgeryToken />
+          <button type="submit" class="btn btn-large">Just look around</button>
+        </form>
+      </div>
+      <p class="meta">No sign-up. You get a private workspace with invented data and can change anything in it. After @Demo.Value.Sandbox.LifetimeMinutes minutes it is deleted, so please do not enter real personal data.</p>
+    }
+  </div>
+  <ul class="landing-list">
+    <li><Icon Name="home" /><div><strong>Dashboard</strong><span>Won deals by month, open pipeline and tasks that are due</span></div></li>
+    <li><Icon Name="deal" /><div><strong>Pipeline</strong><span>@(Demo.Value.OffersSandbox ? "Drag deals between stages and edit their value, company and owner" : "Every deal by stage, with its value, company and owner")</span></div></li>
+    <li><Icon Name="contact" /><div><strong>Contacts and companies</strong><span>Search, sort and open the full history of a record</span></div></li>
+    <li><Icon Name="lock" /><div><strong>Isolated by design</strong><span>Tenant isolation and permissions are checked on the server</span></div></li>
+  </ul>
+</main>
+
+@code {
+  [CascadingParameter]
+  HttpContext HttpContext { get; set; } = default!;
+
+  private bool HasWorkspace => HttpContext.User.HasClaim(c => c.Type == TenantClaims.SandboxExpires);
+
+  private string? Notice => HttpContext.Request.Query["r"].ToString() switch
+  {
+    "ended" when !HasWorkspace => "Your demo visit has ended. You can start a new one at any time.",
+    "full" => "All demo workspaces are in use. Try again in a few minutes, or just look around.",
+    "many" => "Too many demo workspaces are open from your network. Try again when one of them has ended, or just look around.",
+    "wait" => "Too many requests came from your network. Try again in a few minutes. If you have started many workspaces, it can take up to an hour.",
+    _ => null
+  };
+
+  protected override void OnInitialized()
+  {
+    if (!HttpContext.IsPublicDemo())
+    {
+      Nav.NavigateTo("/login");
+    }
+  }
+}

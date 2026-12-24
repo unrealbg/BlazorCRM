@@ -1,80 +1,65 @@
-@using Crm.Application.Activities
-@using Crm.Application.Tasks
-
-<div class="crm-fab-wrap">
-  <button class="crm-fab" type="button" @onclick="OpenSheet" aria-label="Quick add">
-    <svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M12 5v14"></path>
-      <path d="M5 12h14"></path>
-    </svg>
-  </button>
+<div class="fab-wrap">
+  <button class="fab" type="button" @onclick="OpenSheet" aria-label="Add activity, note or task"><Icon Name="plus" /></button>
 </div>
 
-<div class="crm-quickadd-sheet @(_sheetOpen ? "is-open" : string.Empty)">
-  <div class="crm-quickadd-backdrop" @onclick="CloseSheet"></div>
-  <div class="crm-quickadd-panel">
-    <div class="flex items-center justify-between mb-3">
-      <div class="font-semibold text-base">Quick add</div>
-      <button class="ui-btn ui-btn-muted" type="button" @onclick="CloseSheet">Close</button>
-    </div>
+<Modal @ref="_modal" Title="Quick add">
+  @if (_relatedTo != RelatedToType.None)
+  {
+    <p class="meta" style="margin-bottom:12px">For this @_relatedTo.ToString().ToLowerInvariant()</p>
+  }
 
-    @if (_relatedTo != RelatedToType.None && _relatedId is not null)
+  <div class="tabs">
+    @foreach (var mode in Enum.GetValues<QuickAddMode>())
     {
-      <div class="text-xs text-slate-500 mb-3">Linked to @_relatedTo</div>
-    }
-
-    <div class="grid grid-cols-3 gap-2 mb-4">
-      <button class="ui-btn @(_mode == QuickAddMode.Activity ? "ui-btn-primary" : "ui-btn-muted")" type="button" @onclick="() => SetMode(QuickAddMode.Activity)">Add Activity</button>
-      <button class="ui-btn @(_mode == QuickAddMode.Note ? "ui-btn-primary" : "ui-btn-muted")" type="button" @onclick="() => SetMode(QuickAddMode.Note)">Add Note</button>
-      <button class="ui-btn @(_mode == QuickAddMode.Task ? "ui-btn-primary" : "ui-btn-muted")" type="button" @onclick="() => SetMode(QuickAddMode.Task)">Add Task</button>
-    </div>
-
-    @if (_mode == QuickAddMode.Activity)
-    {
-      <div class="space-y-3">
-        <div>
-          <label class="text-sm block mb-1">Type</label>
-          <InputSelect class="ui-select" @bind-Value="_activity.Type">
-            @foreach (var t in Enum.GetValues<ActivityType>())
-            {
-              <option value="@t">@t</option>
-            }
-          </InputSelect>
-        </div>
-        <div>
-          <label class="text-sm block mb-1">Notes</label>
-          <textarea class="ui-input" rows="3" @bind="_activity.Notes"></textarea>
-        </div>
-        <div>
-          <label class="text-sm block mb-1">Due date</label>
-          <input class="ui-input" type="date" @bind="_activity.DueAt" />
-        </div>
-        <button class="ui-btn ui-btn-primary" type="button" disabled="@_busy" @onclick="SaveActivityAsync">@(_busy ? "Saving..." : "Save Activity")</button>
-      </div>
-    }
-    else if (_mode == QuickAddMode.Note)
-    {
-      <div class="space-y-3">
-        <div>
-          <label class="text-sm block mb-1">Note</label>
-          <textarea class="ui-input" rows="4" @bind="_note.Notes"></textarea>
-        </div>
-        <button class="ui-btn ui-btn-primary" type="button" disabled="@_busy" @onclick="SaveNoteAsync">@(_busy ? "Saving..." : "Save Note")</button>
-      </div>
-    }
-    else if (_mode == QuickAddMode.Task)
-    {
-      <div class="space-y-3">
-        <div>
-          <label class="text-sm block mb-1">Title</label>
-          <UiInput @bind-Value="_task.Title" Placeholder="Task title" />
-        </div>
-        <div>
-          <label class="text-sm block mb-1">Due date</label>
-          <input class="ui-input" type="date" @bind="_task.DueAt" />
-        </div>
-        <button class="ui-btn ui-btn-primary" type="button" disabled="@_busy" @onclick="SaveTaskAsync">@(_busy ? "Saving..." : "Save Task")</button>
-      </div>
+      <button type="button" class="btn" aria-pressed="@(_mode == mode ? "true" : "false")" @onclick="() => SetMode(mode)">@mode</button>
     }
   </div>
-</div>
+
+  @if (_mode == QuickAddMode.Activity)
+  {
+    <form class="form" @onsubmit="SaveActivityAsync">
+      <div class="field">
+        <label for="quick-type">Type</label>
+        <select id="quick-type" class="select" @bind="_activity.Type">
+          @foreach (var t in Enum.GetValues<ActivityType>())
+          {
+            <option value="@t">@t</option>
+          }
+        </select>
+      </div>
+      <div class="field">
+        <label for="quick-notes">Notes</label>
+        <textarea id="quick-notes" class="input" rows="3" maxlength="1000" required @bind="_activity.Notes"></textarea>
+      </div>
+      <div class="field">
+        <label for="quick-due">Date</label>
+        <input id="quick-due" class="input" type="date" @bind="_activity.DueAt" />
+      </div>
+      <button class="btn btn-primary" type="submit" disabled="@_busy">Save activity</button>
+    </form>
+  }
+  else if (_mode == QuickAddMode.Note)
+  {
+    <form class="form" @onsubmit="SaveNoteAsync">
+      <div class="field">
+        <label for="quick-note">Note</label>
+        <textarea id="quick-note" class="input" rows="4" maxlength="1000" required @bind="_note.Notes"></textarea>
+      </div>
+      <button class="btn btn-primary" type="submit" disabled="@_busy">Save note</button>
+    </form>
+  }
+  else
+  {
+    <form class="form" @onsubmit="SaveTaskAsync">
+      <div class="field">
+        <label for="quick-title">Title</label>
+        <input id="quick-title" class="input" maxlength="200" required @bind="_task.Title" />
+      </div>
+      <div class="field">
+        <label for="quick-task-due">Due date</label>
+        <input id="quick-task-due" class="input" type="date" @bind="_task.DueAt" />
+      </div>
+      <button class="btn btn-primary" type="submit" disabled="@_busy">Save task</button>
+    </form>
+  }
+</Modal>

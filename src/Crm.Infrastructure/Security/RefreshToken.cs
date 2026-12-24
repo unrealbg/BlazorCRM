@@ -8,6 +8,8 @@ namespace Crm.Infrastructure.Security
 
         public Guid TenantId { get; set; }
 
+        public Guid SessionId { get; set; }
+
         public string TokenHash { get; set; } = default!;
 
         public DateTime ExpiresAtUtc { get; set; }

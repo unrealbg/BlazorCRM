@@ -1,5 +1,3 @@
-@using Microsoft.AspNetCore.Components.Authorization
-@using Crm.Web.Components.Layout
 <Router AppAssembly="@typeof(App).Assembly">
   <Found Context="routeData">
     <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(MainLayout)">
@@ -7,11 +5,12 @@
         <RedirectToLogin />
       </NotAuthorized>
     </AuthorizeRouteView>
-    <FocusOnNavigate RouteData="routeData" Selector="h1" />  </Found>
+    <FocusOnNavigate RouteData="routeData" Selector="h1" />
+  </Found>
   <NotFound>
-    <PageTitle>Not found</PageTitle>
+    <PageTitle>Not found - BlazorCRM</PageTitle>
     <LayoutView Layout="typeof(MainLayout)">
-      <p role="alert">Sorry, there's nothing at this address.</p>
+      <UiEmptyState Title="There is nothing at this address"><a class="btn" href="/">Back to the dashboard</a></UiEmptyState>
     </LayoutView>
   </NotFound>
 </Router>

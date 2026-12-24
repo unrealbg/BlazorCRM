@@ -1,3 +1,40 @@
 @inherits LayoutComponentBase
+@using Crm.Application.Common.Behaviors
+@using Crm.Application.Common.Multitenancy
 
-@Body
+@if (RendererInfo.IsInteractive)
+{
+  @* A refused change must leave a message, not a page whose connection has silently ended. *@
+  <ErrorBoundary @ref="_errors">
+    <ChildContent>@Body</ChildContent>
+    <ErrorContent Context="error">
+      @if (error is SandboxLimitException)
+      {
+        <div class="card p-4" role="alert">
+          <p class="mb-2">The change was not saved. @error.Message</p>
+          <button class="btn" @onclick="() => _errors?.Recover()">Back</button>
+        </div>
+        return;
+      }
+      <div class="card p-4" role="alert">
+        <p class="mb-2">@(error is PermissionDeniedException ? "The change was not saved: you do not have permission, or your session has ended." : "Something went wrong and the page cannot continue. The record may be gone, or your session may have ended.")</p>
+        <button class="btn btn-muted" @onclick="Reload">Reload</button>
+      </div>
+    </ErrorContent>
+  </ErrorBoundary>
+}
+else
+{
+  @Body
+}
+
+@code {
+  [Inject] NavigationManager Nav { get; set; } = default!;
+
+  private ErrorBoundary? _errors;
+
+  // The layout gets new parameters when the user opens another page.
+  protected override void OnParametersSet() => _errors?.Recover();
+
+  private void Reload() => Nav.Refresh(forceReload: true);
+}

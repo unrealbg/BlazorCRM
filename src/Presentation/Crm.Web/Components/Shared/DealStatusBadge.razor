@@ -1,0 +1,6 @@
+<span class="badge @(Status switch { DealStatus.Won => "badge-good", DealStatus.Lost => "badge-bad", DealStatus.OnHold => "badge-warn", _ => "badge-brand" })">@(Status == DealStatus.OnHold ? "On hold" : Status.ToString())</span>
+
+@code {
+  [Parameter, EditorRequired]
+  public DealStatus Status { get; set; }
+}

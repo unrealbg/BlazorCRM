@@ -1,17 +1,33 @@
 namespace Crm.Application.Dashboard
 {
-    public sealed record WonByMonthItem(int Year, int Month, decimal Sum);
+    public sealed record MonthTotal(DateTime Month, decimal Won);
 
-    public sealed record ConversionItem(int Won, int Lost, double Rate);
+    public sealed record StageTotal(string Name, int Count, decimal Value);
 
-    public sealed record OwnerSumItem(Guid? OwnerId, decimal Sum);
+    public sealed record OwnerTotal(Guid? OwnerId, decimal Won);
+
+    /// <summary>
+    /// The key figures of a tenant. Amounts are in <see cref="Currency"/>, the one most deals use; deals in
+    /// other currencies are counted in <see cref="OtherCurrencyDeals"/> and are not part of any total.
+    /// </summary>
+    public sealed record DashboardSummary(
+        string Currency,
+        int OtherCurrencyDeals,
+        decimal WonThisMonth,
+        decimal WonLastMonth,
+        int WonLast90Days,
+        int LostLast90Days,
+        int OpenDeals,
+        decimal OpenValue,
+        decimal WeightedValue,
+        int OverdueTasks,
+        int TasksDueThisWeek,
+        IReadOnlyList<MonthTotal> WonByMonth,
+        IReadOnlyList<StageTotal> OpenByStage,
+        IReadOnlyList<OwnerTotal> TopOwners);
 
     public interface IDashboardService
     {
-        Task<IReadOnlyList<WonByMonthItem>> GetWonByMonthAsync(int months, CancellationToken ct = default);
-
-        Task<ConversionItem> GetConversionAsync(DateTime fromUtc, DateTime toUtc, CancellationToken ct = default);
-
-        Task<IReadOnlyList<OwnerSumItem>> GetTopOwnersAsync(Guid? pipelineId, int take = 5, CancellationToken ct = default);
+        Task<DashboardSummary> GetSummaryAsync(DateTime nowUtc, CancellationToken ct = default);
     }
 }

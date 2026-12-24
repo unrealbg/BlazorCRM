@@ -1,0 +1,43 @@
+<svg class="icon @Class" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+  @foreach (var d in Paths)
+  {
+    <path d="@d"></path>
+  }
+</svg>
+
+@code {
+  /// <summary>One of the names below. An unknown name gives a dot.</summary>
+  [Parameter, EditorRequired]
+  public string Name { get; set; } = string.Empty;
+
+  [Parameter]
+  public string? Class { get; set; }
+
+  private string[] Paths => Name.ToLowerInvariant() switch
+  {
+    "home" => ["M3 11 12 4l9 7", "M5 10v10h14V10", "M10 20v-6h4v6"],
+    "company" => ["M4 21V4h10v17", "M14 9h6v12", "M2 21h20", "M8 8h2M8 12h2M8 16h2"],
+    "contact" => ["M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8", "M4 20.5c1.2-3.6 4.4-5.5 8-5.500s6.8 1.9 8 5.5"],
+    "deal" => ["M4 5h4v14H4z", "M10 5h4v9h-4z", "M16 5h4v11h-4z"],
+    "activity" => ["M3 12h4l3-8 4 16 3-8h4"],
+    "task" => ["M4 4h16v16H4z", "m8 12 3 3 5-6"],
+    "settings" => ["M4 7h9M17 7h3M4 17h3M11 17h9", "M15 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4", "M9 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4"],
+    "search" => ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14", "m20 20-4-4"],
+    "bell" => ["M18 9a6 6 0 0 0-12 0c0 6-2 7-2 7h16s-2-1-2-7", "M10.5 20a2 2 0 0 0 3 0"],
+    "menu" => ["M4 6h16M4 12h16M4 18h16"],
+    "close" => ["M6 6l12 12M18 6 6 18"],
+    "plus" => ["M12 5v14M5 12h14"],
+    "theme" => ["M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9"],
+    "lock" => ["M6 11h12v9H6z", "M8 11V8a4 4 0 0 1 8 0v3"],
+    "exit" => ["M10 17l5-5-5-5M15 12H3", "M14 4h5a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-5"],
+    "call" => ["M6 3h3l2 5-2.5 1.500a12 12 0 0 0 6 6L16 13l5 2v3a3 3 0 0 1-3 3A15 15 0 0 1 3 6a3 3 0 0 1 3-3"],
+    "email" => ["M3 5h18v14H3z", "m3 7 9 6 9-6"],
+    "meeting" => ["M4 6h16v14H4z", "M4 10h16M8 3v4M16 3v4"],
+    "note" => ["M6 3h9l4 4v14H6z", "M9 11h7M9 15h7"],
+    "file" => ["M6 3h9l4 4v14H6z", "M14 3v5h5"],
+    "arrow" => ["M5 12h14M13 6l6 6-6 6"],
+    "warning" => ["M12 4 2.5 20h19z", "M12 10v4M12 17v.01"],
+    "check" => ["m5 12 5 5 9-10"],
+    _ => ["M12 12v.01"]
+  };
+}

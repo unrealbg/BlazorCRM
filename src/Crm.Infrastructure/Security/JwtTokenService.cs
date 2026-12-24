@@ -5,11 +5,14 @@ namespace Crm.Infrastructure.Security
     using System.Security.Cryptography;
     using System.Text;
     using Crm.Contracts.Auth;
+    using Crm.Infrastructure.Identity;
     using Microsoft.Extensions.Configuration;
     using Microsoft.IdentityModel.Tokens;
 
     public sealed class JwtTokenService : ITokenService
     {
+        private const int DefaultAccessTokenMinutes = 60;
+
         private readonly IConfiguration _cfg;
         private static string Hash(string value)
         {
@@ -20,18 +23,20 @@ namespace Crm.Infrastructure.Security
 
         public JwtTokenService(IConfiguration cfg) => _cfg = cfg;
 
-        public LoginResponse CreateToken(string userId, string userName, Guid tenantId, string tenantSlug, IEnumerable<string> roles)
+        public LoginResponse CreateToken(string userId, string userName, Guid tenantId, string tenantSlug, IEnumerable<string> roles, Guid sessionId)
         {
             var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_cfg["Jwt:Key"]!));
             var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-            var expires = DateTime.UtcNow.AddHours(8);
+            var minutes = _cfg.GetValue<int?>("Jwt:AccessTokenMinutes") ?? DefaultAccessTokenMinutes;
+            var expires = DateTime.UtcNow.AddMinutes(minutes);
 
             var claims = new List<Claim>
             {
                 new Claim(ClaimTypes.NameIdentifier, userId),
                 new Claim(ClaimTypes.Name, userName),
                 new Claim("tenant", tenantId.ToString()),
-                new Claim("tenant_slug", tenantSlug ?? string.Empty)
+                new Claim("tenant_slug", tenantSlug ?? string.Empty),
+                new Claim(UserSessionService.SessionClaim, sessionId.ToString())
             };
 
             foreach (var role in roles ?? Array.Empty<string>())

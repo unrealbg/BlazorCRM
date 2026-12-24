@@ -1,0 +1,24 @@
+@if (Total > PageSize)
+{
+  <nav class="pager" aria-label="Pages">
+    <span class="meta">@((Page - 1) * PageSize + 1) to @Math.Min(Total, Page * PageSize) of @Total</span>
+    <span class="actions">
+      <button type="button" class="btn" disabled="@(Page <= 1)" @onclick="() => OnPage.InvokeAsync(Page - 1)">Previous</button>
+      <button type="button" class="btn" disabled="@(Page * PageSize >= Total)" @onclick="() => OnPage.InvokeAsync(Page + 1)">Next</button>
+    </span>
+  </nav>
+}
+
+@code {
+  [Parameter, EditorRequired]
+  public int Page { get; set; }
+
+  [Parameter, EditorRequired]
+  public int PageSize { get; set; }
+
+  [Parameter, EditorRequired]
+  public int Total { get; set; }
+
+  [Parameter]
+  public EventCallback<int> OnPage { get; set; }
+}

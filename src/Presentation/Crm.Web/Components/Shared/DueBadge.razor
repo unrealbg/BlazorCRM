@@ -1,0 +1,15 @@
+@if (DueAt is { } due)
+{
+  var local = due.ToLocalTime();
+  var overdue = !IsDone && due < DateTime.UtcNow;
+  <span class="badge @(overdue ? "badge-bad" : null)" title="@local.ToString("f")">@(overdue ? "Overdue, " : null)@(local.Date == DateTime.Today ? $"today {local:t}" : local.ToString(local.Year == DateTime.Today.Year ? "MMM d" : "MMM d, yyyy"))</span>
+}
+
+@code {
+  [Parameter, EditorRequired]
+  public DateTime? DueAt { get; set; }
+
+  /// <summary>Finished items are never overdue.</summary>
+  [Parameter]
+  public bool IsDone { get; set; }
+}

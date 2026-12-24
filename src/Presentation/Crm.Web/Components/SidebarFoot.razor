@@ -1,0 +1,9 @@
+<AuthorizeView>
+  <div class="sidebar-foot">
+    <UserAvatar User="context.User" />
+    <div class="truncate">
+      <div class="truncate strong">@UserAvatar.Name(context.User)</div>
+      <div class="meta truncate">@context.User.FindFirst(Crm.Application.Common.Multitenancy.TenantClaims.TenantName)?.Value</div>
+    </div>
+  </div>
+</AuthorizeView>

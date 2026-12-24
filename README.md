@@ -1,334 +1,155 @@
-# Blazor CRM (ASP.NET Core / .NET 9)
+# BlazorCRM
 
-A compact but complete CRM sample built with Blazor Server, EF Core (PostgreSQL), ASP.NET Core Identity, JWT, SignalR, Quartz, OpenTelemetry, and a layered architecture.
+A compact multi-tenant CRM built with Blazor Server, .NET 10 and PostgreSQL: companies, contacts, a sales pipeline, tasks and activities, for desktop and phone.
 
-The solution demonstrates real-world practices: CQRS via MediatR, multi-tenancy, caching, rate limiting, telemetry, and background jobs.
+### [▶ Try the live demo: crm.unrealbg.com](https://crm.unrealbg.com)
 
-## Solution layout
+No sign-up. **Try demo** opens a workspace of your own, filled with invented data. Change anything in it; it is deleted after 60 minutes or when you leave. **Just look around** opens the same data read-only.
 
-- src/Crm.Domain — domain models and enums
-- src/Crm.Application — application layer (CQRS/MediatR, interfaces, validation, permissions)
-- src/Crm.Infrastructure — infrastructure (EF Core DbContext, migrations, Identity, services, Quartz, SignalR hub)
-- src/Presentation/Crm.Web — Blazor Server app + minimal APIs
-- src/Presentation/Crm.UI — shared Blazor UI components
-- src/Background/Crm.Worker — .NET Worker (BackgroundService)
-- tests/\* — test projects
+![Dashboard with won deals by month, open pipeline, win rate and the next tasks](docs/screenshots/dashboard.webp)
 
-## Features
+## What it does
 
-- Blazor Server UI: Companies, Contacts, Deals, Tasks, Activities, Dashboard and details pages
-- EF Core + PostgreSQL; migrations applied on startup (Database.Migrate)
-- ASP.NET Core Identity + roles (Admin/Manager/User), Cookie login (web) and JWT (API)
-- Multi-tenancy via TenantId + global EF filters (claim "tenant")
-- MediatR pipeline behavior for permissions (PermissionBehavior)
-- SignalR NotificationsHub for realtime notifications
-- Quartz scheduled jobs (RemindersSweepJob every 5 min) with persistent store (PostgreSQL)
-- Output caching, Response compression, CORS, Rate limiting, Health checks
-- OpenTelemetry (traces/metrics) with OTLP exporter
-- File storage (IAttachmentService, LocalFileStorage) + download endpoint
+- **Dashboard**: won deals by month, win rate, open and weighted pipeline, tasks that are due.
+- **Pipeline board**: drag a deal to another stage, or use its **Move** button.
+- **Contacts and companies**: search, sort, tags, and a detail page with the deals, activities, tasks and files of a record.
+- **Tasks and activities**: filter by status, priority and owner; overdue items stand out.
+- **Search from any page** with <kbd>Ctrl</kbd> <kbd>K</kbd>, notifications in the app, light and dark theme.
+- **REST API** with JWT access tokens and rotating refresh tokens.
 
-## Screenshots
+![Pipeline board with 37 deals in the stages New, Qualified, Proposal, Won and Lost](docs/screenshots/pipeline.webp)
 
-![Blazor CRM Screenshot](https://www.unrealbg.com/blazorcrm/blazorcrm.png)
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/contacts.webp" alt="Contact list with company, e-mail, phone number and tags"></td>
+    <td width="50%"><img src="docs/screenshots/company-detail.webp" alt="Company page with its activities, tasks, deals, contacts and files"></td>
+  </tr>
+  <tr>
+    <td align="center">Contacts</td>
+    <td align="center">Everything about one company</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/tasks.webp" alt="Task list with due date, priority, status and owner, filters above it"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/phone-dashboard-dark.webp" width="30%" alt="Dashboard on a phone in the dark theme"> <img src="docs/screenshots/phone-pipeline-dark.webp" width="30%" alt="Pipeline on a phone in the dark theme"></td>
+  </tr>
+  <tr>
+    <td align="center">Tasks</td>
+    <td align="center">On a phone, dark theme</td>
+  </tr>
+</table>
 
-## Tech stack
+The screenshots were taken in a workspace of the live demo. All people and companies in them are invented.
 
-- .NET 9, ASP.NET Core, Blazor Server
-- Entity Framework Core (Npgsql)
-- ASP.NET Core Identity, JWT Bearer, Policy scheme (Cookie/JWT)
-- MediatR, Quartz.NET, SignalR
-- OpenTelemetry (OTLP)
+## How it is built
+
+| Area | Technology |
+| --- | --- |
+| Interface | Blazor Server, one hand-written stylesheet plus Tailwind utilities, no component library |
+| Application | ASP.NET Core on .NET 10, CQRS with MediatR, minimal APIs |
+| Data | PostgreSQL, Entity Framework Core (Npgsql) |
+| Identity | ASP.NET Core Identity; cookie for the web, JWT for the API; roles Admin, Manager and User |
+| Background and live updates | Quartz.NET with a persistent store, SignalR |
+| Telemetry | OpenTelemetry traces and metrics, OTLP exporter |
+| Delivery | Docker Compose and Caddy; GitHub Actions builds, tests and audits the packages |
+
+```mermaid
+flowchart LR
+  Browser --> Web["Crm.Web<br/>Blazor pages, API, SignalR hub"]
+  Web --> UI["Crm.UI<br/>shared components"]
+  Web --> App["Crm.Application<br/>commands, queries, permissions"]
+  Web --> Infra["Crm.Infrastructure<br/>EF Core, Identity, jobs, files"]
+  Infra --> App
+  App --> Domain["Crm.Domain"]
+  Infra --> DB[(PostgreSQL)]
+```
+
+Points of interest in the code:
+
+- **Tenant isolation on every read and write.** The host name selects the tenant, query filters limit reads, and a guard in `SaveChangesAsync` refuses foreign records and links to them.
+- **Permissions are checked where data is saved**, against the database at that moment. Hiding a button is only a courtesy.
+- **Sessions can be revoked.** Every sign-in is a database row; cookies and tokens are valid only while it is. See [when access ends](docs/security.md#when-access-ends).
+- **Each demo visitor is an ordinary tenant with an end time**, so the demo uses the same isolation as the CRM. See [the demo and its limits](docs/demo.md).
+- **Tests run the application in its production configuration** against a disposable PostgreSQL container, with two tenants and the public demo.
+
+<details>
+<summary>Folders</summary>
+
+- `src/Crm.Domain`: domain models and enums
+- `src/Crm.Application`: commands and queries, interfaces, validation, permissions
+- `src/Crm.Infrastructure`: DbContext, migrations, Identity, services, Quartz jobs, SignalR hub
+- `src/Contracts/Crm.Contracts`: types shared between the projects
+- `src/Presentation/Crm.Web`: Blazor Server application and API
+- `src/Presentation/Crm.UI`: shared Blazor components
+- `src/Background/Crm.Worker`: empty .NET Worker as a starting point; the scheduled jobs run in `Crm.Web`
+- `tests`: test projects
+- `deploy`: Docker Compose and Caddy package
+
+</details>
 
 ## Quick start
 
-### Prerequisites
+You need the .NET 10 SDK (`global.json` selects the version), Node.js 22 (builds the stylesheet) and Docker (PostgreSQL and the integration tests).
 
-- .NET 9 SDK
-- PostgreSQL database (local or container)
-
-### Configuration (appsettings.\*)
-
-- ConnectionStrings:DefaultConnection — Npgsql connection string
-- Jwt:Key, Jwt:Issuer, Jwt:Audience — JWT settings
-- Database:AutoMigrate — enable automatic EF migrations (true in Development/Test, false by default in Production)
-- Cors:AllowedOrigins — CORS origins for policy "maui"
-- Seed:AdminEmail / Seed:AdminPassword / Seed:AdminRoles — initial user and roles
-- Quartz:SchemaSqlPath — optional path to the Quartz SQL schema script
-- Attachments:UploadsRootPath — root directory for file storage (relative or absolute)
-- Attachments:MaxFileSizeBytes — max upload size in bytes (default 10MB)
-- Attachments:AllowedContentTypes — allowed MIME types list
-
-Example (appsettings.Development.json):
-
-```json
-{
-  "ConnectionStrings": {
-    "DefaultConnection": "Host=localhost;Port=5432;Database=blazor_crm;Username=postgres;Password=postgres"
-  },
-  "Jwt": {
-    "Key": "dev-key-please-set",
-    "Issuer": "BlazorCrm",
-    "Audience": "BlazorCrm"
-  },
-  "Cors": {
-    "AllowedOrigins": ["https://localhost:5001", "http://localhost:5000"]
-  },
-  "Attachments": {
-    "UploadsRootPath": "wwwroot/uploads",
-    "MaxFileSizeBytes": 10485760,
-    "AllowedContentTypes": ["image/png", "image/jpeg", "application/pdf"]
-  },
-  "Seed": {
-    "AdminEmail": "admin@local",
-    "AdminPassword": "Admin123$",
-    "AdminRoles": ["Admin"]
-  }
-}
-```
-
-Notes:
-
-- In Development, if the connection string is missing, a dev fallback to local PostgreSQL is used.
-- On startup: EF migrations run in Development/Test or when Database:AutoMigrate=true; in Production it is disabled by default.
-- Data Protection keys are stored in the database.
-- Demo data seeding can be toggled with Seed:DemoData (true/false). In Development it defaults to true via appsettings.Development.json.
-- Attachments are stored on disk under the uploads root and only relative paths are persisted in the database.
-
-## Ops
-
-See [ops.md](ops.md) for migration workflow and production guidance.
-
-### Quartz schema (PostgreSQL)
-
-Quartz uses a persistent store. On first startup the app checks for Quartz tables and, if missing, looks for a SQL script and applies it automatically.
-Place the official Quartz PostgreSQL SQL script at one of:
-
-- <contentRoot>/sql/quartz_postgres.sql
-- <contentRoot>/quartz_postgres.sql
-- or point to it via configuration: Quartz:SchemaSqlPath
-
-### Run
-
-- Web (Blazor + API):
-  - `dotnet run --project src/Presentation/Crm.Web/Crm.Web.csproj`
-  - Open https://localhost:<port>
-- Worker (optional):
-  - `dotnet run --project src/Background/Crm.Worker/Crm.Worker.csproj`
-
-Default login (after seed):
-
-- Email: admin@local
-- Password: Admin123$
-
-## Database and migrations
-
-- DbContext: Crm.Infrastructure.Persistence.CrmDbContext
-- Entities: Tenant, Company, Contact, Pipeline, Stage, Deal, Activity, TaskItem, Attachment, Team, UserTeam, RefreshToken, AuditEntry
-- Company/Contact have Tags (List<string>) with a custom ValueComparer and string conversion
-- Global TenantId filters applied to most tables
-- Useful indexes for common queries (e.g., Deal: StageId/OwnerId/CompanyId/ContactId; Activity/TaskItem: RelatedId; etc.)
-- Unified search uses PostgreSQL FTS with stored tsvector columns and GIN indexes. Migration 20260120000000_AddSearchVectors adds unaccent/pg_trgm extensions.
-
-Manual EF commands:
-
-- Add migration: `dotnet ef migrations add <Name> -p src/Crm.Infrastructure -s src/Presentation/Crm.Web`
-- Update DB: `dotnet ef database update -p src/Crm.Infrastructure -s src/Presentation/Crm.Web`
-
-## Security and permissions
-
-- Authentication: Cookie (web) and JWT (API). A policy scheme chooses based on Authorization header.
-- Policies/Permissions: see Crm.Application.Security.Permissions and Program.cs
-- Roles: Admin/Manager/User (seeded)
-- Multi-tenancy: ITenantProvider (HttpTenantProvider) reads claim "tenant"; defaults to Guid.Empty when missing
-- Antiforgery: HTML form endpoints (/auth/login and /auth/logout) validate antiforgery tokens. The Blazor forms include <AntiforgeryToken /> inside the form body (not in <head>).
-
-## Performance notes
-
-- List/search handlers now use DB-level paging and filtering to avoid in-memory scans.
-- Added composite indexes for high-cardinality queries: (TenantId, CreatedAtUtc) on major tables, plus (TenantId, Name) for Company and (TenantId, Email) for Contact.
-
-## API (v1) — endpoints and examples
-
-All /api routes are protected and use CORS policy "maui" and fixed-window rate limiting (60 req/min). Use Bearer <accessToken> for protected routes.
-
-Auth
-
-- POST /api/auth/login — issue JWT + refresh token
-- POST /api/auth/refresh — rotate refresh token
-- POST /api/auth/logout — revoke refresh token(s)
-
-Example: login (JWT)
+The repository contains no default passwords or signing keys. Choose your own and keep them in
+[user secrets](https://learn.microsoft.com/aspnet/core/security/app-secrets), outside the working tree.
 
 ```bash
-curl -X POST https://localhost:5001/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{
-    "userName": "admin@local",
-    "password": "Admin123$"
-  }'
+git clone https://github.com/unrealbg/blazor-crm.git
+cd blazor-crm
+
+docker run -d --name blazorcrm-db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD="<db-password>" postgres:17-alpine
+
+cd src/Presentation/Crm.Web
+npm ci
+dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;Database=blazor_crm;Username=postgres;Password=<db-password>"
+dotnet user-secrets set "Seed:AdminPassword" "<admin-password>"
+dotnet run --launch-profile https
 ```
 
-Response:
+Open https://localhost:7125 and sign in as `admin@local` with the password you chose. The first start creates the database, the schema and
+the sample data. `localhost` is the default tenant; other tenants are at `https://<slug>.localhost:7125`, and a local copy of the public
+demo is at https://showcase.dev.localhost:7125 (read-only unless you set `Demo:Sandbox:Enabled=true`).
 
-```json
-{
-  "accessToken": "eyJhbGciOi...",
-  "refreshToken": "6cfd...",
-  "expiresIn": 3600
-}
-```
-
-Example: refresh
+Run the tests from the root of the repository, with Docker running:
 
 ```bash
-curl -X POST https://localhost:5001/api/auth/refresh \
-  -H "Content-Type: application/json" \
-  -d '{"refreshToken": "<refreshToken>"}'
+dotnet test BlazorCrm.sln -c Release
 ```
 
-Example: logout (revoke a single refresh token)
+## Deployment
 
-```bash
-curl -X POST https://localhost:5001/api/auth/logout \
-  -H "Authorization": "Bearer <accessToken>" \
-  -H "Content-Type: application/json" \
-  -d '{"refreshToken": "<refreshToken>"}'
-```
+[deploy/README.md](deploy/README.md) describes the Docker Compose and Caddy package: the public demo and a private CRM as separate
+instances, or [the demo alone](deploy/README.md#demo-only) behind a Caddy that the server already has, with backup, restore and update.
+[ops.md](ops.md) explains the production settings and the migrations. **Replace every password and key that was ever published in this
+repository or its history before you go online**; the package creates new ones.
 
-Companies
+## Limitations
 
-- GET /api/companies — search/filter/sort/pagination
+The live demo:
 
-### Paging and sorting
+- is a showcase, not a service: there is no guarantee that it is available, and nothing in it is kept. **Do not enter real personal data.**
+- limits a workspace to 500 records, 2,000 changes and 20 files (2 MB each, 10 MB together), and the number of workspaces at one time. When none is free, the read-only tour still works.
+- has no e-mail, SMS, webhooks or other outside connections, no management of users and roles, and no API tokens.
 
-All list/search endpoints and services use a shared paging model:
+The project:
 
-- Request: `page` (1-based), `pageSize` (max 200, clamped), `sortBy`, `sortDir` (`asc`/`desc`), `search` (optional)
-- Response: `items`, `totalCount`, `page`, `pageSize`
+- is a portfolio project, not a finished product. There are no pages for managing users, changing a password or creating a pipeline.
+- does not detect concurrent edits: if two people change the same record, the last save wins.
+- keeps notifications in memory, so a restart clears them.
+- gives an account access to exactly one tenant.
 
-Deterministic ordering is enforced by appending `Id` as a tie-breaker to every sort.
+## Documentation
 
-Supported sort keys (defaults shown):
+| Page | Content |
+| --- | --- |
+| [docs/configuration.md](docs/configuration.md) | All settings, Quartz schema, telemetry, file storage |
+| [docs/security.md](docs/security.md) | Authentication, tenancy, permissions, when access ends |
+| [docs/api.md](docs/api.md) | Endpoints with examples, paging and sorting |
+| [docs/demo.md](docs/demo.md) | How the public demo and its workspaces work |
+| [docs/development.md](docs/development.md) | Migrations, tests, MediatR version, troubleshooting |
+| [docs/ui.md](docs/ui.md), [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md) | Interface conventions, notifications |
+| [deploy/README.md](deploy/README.md), [ops.md](ops.md) | Deployment and operation |
 
-- Companies: `Name` (asc), `Industry`, `CreatedAtUtc`
-- Contacts: `LastName` (asc), `FirstName`, `Email`, `CreatedAtUtc`
-- Deals: `Title` (asc), `Amount`, `Probability`, `CloseDate`, `CreatedAtUtc`
-- Activities: `DueAt` (desc), `Status`, `Type`, `CreatedAtUtc`
-- Tasks: `DueAt` (asc), `Priority`, `Status`, `Title`, `CreatedAtUtc`
-- POST /api/companies — create
-- PUT /api/companies/{id} — update
-- DELETE /api/companies/{id} — delete
-- GET /api/companies/industries — distinct industries
+## License
 
-Example: list companies with filter/sort/paging
-
-```bash
-curl "https://localhost:5001/api/companies?search=soft&industry=SaaS&sortBy=Name&sortDir=asc&page=1&pageSize=10" \
-  -H "Authorization: Bearer <accessToken>"
-```
-
-Response:
-
-```json
-{
-  "items": [
-    {
-      "id": "...",
-      "name": "Acme",
-      "industry": "SaaS"
-    }
-  ],
-  "totalCount": 1,
-  "page": 1,
-  "pageSize": 10
-}
-```
-
-Example: create company
-
-```bash
-curl -X POST https://localhost:5001/api/companies \
-  -H "Authorization: Bearer <accessToken>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "Contoso",
-    "industry": "Manufacturing",
-    "tags": ["partner","priority"]
-  }'
-```
-
-Response: `"<new-company-guid>"`
-
-Example: update company
-
-```bash
-curl -X PUT https://localhost:5001/api/companies/<id> \
-  -H "Authorization: Bearer <accessToken>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "id": "<id>",
-    "name": "Contoso Ltd",
-    "industry": "Manufacturing",
-    "tags": ["partner"]
-  }'
-```
-
-Contacts
-
-- POST /api/contacts, PUT /api/contacts/{id}, DELETE /api/contacts/{id}
-
-Deals
-
-- POST /api/deals, PUT /api/deals/{id}, DELETE /api/deals/{id}
-
-Activities
-
-- POST /api/activities, PUT /api/activities/{id}, DELETE /api/activities/{id}
-
-Tasks
-
-- POST /api/tasks, PUT /api/tasks/{id}, DELETE /api/tasks/{id}
-
-Attachments
-
-- GET /attachments/{id} — download attachment
-
-Example: download attachment
-
-```bash
-curl -L "https://localhost:5001/attachments/<id>" \
-  -H "Authorization: Bearer <accessToken>" -o file.bin
-```
-
-Health
-
-- GET /health/live, GET /health/ready
-
-Form login (web)
-
-- POST /auth/login — Cookie sign-in for Blazor UI form
-
-## Telemetry
-
-- OpenTelemetry tracing and metrics (ASP.NET Core, HttpClient, EF Core) with OTLP exporter.
-- Configure via standard env vars, e.g. `OTEL_EXPORTER_OTLP_ENDPOINT`.
-
-## Files and attachments
-
-- IAttachmentService with LocalFileStorage. Download: GET /attachments/{id}.
-
-## UI and safety
-
-- Blazor components in src/Presentation/Crm.Web/Components and src/Presentation/Crm.UI
-- Tightened CSP (no inline scripts), static assets from wwwroot
-- Compression and output cache enabled
-
-## Testing
-
-- `dotnet test` (tests/\*)
-
-## Troubleshooting
-
-- Missing Quartz tables: add/point to quartz_postgres.sql (see Quartz schema above)
-- Missing Jwt:Key in Production: set a value (otherwise startup throws InvalidOperationException)
-- DB connection: set ConnectionStrings:DefaultConnection
+[MIT](LICENSE.txt)

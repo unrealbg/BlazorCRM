@@ -1,0 +1,151 @@
+# The public demo alone, behind the Caddy that already runs on the server. See "Demo only" in README.md.
+# There is no private instance here: no service, database, volume, network, host name or secret of one.
+# demo-app and demo-db are those of compose.yaml, and a change there belongs here as well. Different on purpose: the shares of the
+# processors, which follow a measurement (application 1.0, proxy 0.25), the fixed network of the database, and x-hardened.
+
+name: ${COMPOSE_PROJECT_NAME:?set it in .env}
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # The server has other tenants. When it runs short of CPU they go first, and when it runs out of memory this demo ends first.
+  cpu_shares: 512
+  oom_score_adj: 500
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  caddy:
+    <<: *hardened
+    image: blazorcrm-proxy:${IMAGE_TAG:?set it in .env}
+    pull_policy: never
+    sysctls:
+      # Lets an ordinary user open port 80 inside the container.
+      net.ipv4.ip_unprivileged_port_start: "80"
+      # What this container sends reaches the server itself and this project, and is not forwarded any further. Docker lets other
+      # containers of the server connect to a published port, from the gateway address that is trusted below; this stops them.
+      # It is a default: it does not hold a process that sets another TTL itself.
+      net.ipv4.ip_default_ttl: "1"
+    environment:
+      DEMO_HOST: ${DEMO_SLUG:?set it in .env}.${BASE_DOMAIN:?set it in .env}
+      # Requests from the server itself arrive from the gateway of this network. Only they may name the visitor's address.
+      HOST_PROXY_ADDRESS: ${EDGE_NET:-172.30.83}.1
+    ports:
+      - 127.0.0.1:${HTTP_PORT:?set it in .env}:80
+    # It never has to look up a name outside this project.
+    dns: [127.0.0.1]
+    volumes:
+      - ./Caddyfile.demo:/etc/caddy/Caddyfile:ro
+    tmpfs: ["/tmp:size=16m,mode=1777", "/data:size=1m,uid=10001,gid=10001,mode=0700"]
+    networks:
+      edge:
+      # The application trusts X-Forwarded-For from this address only.
+      demo-front: { ipv4_address: "${DEMO_FRONT_NET:-172.30.81}.10" }
+    # The handles run out before the memory does, so a flood of connections makes Caddy slow, but does not end it.
+    ulimits: { nofile: 2048 }
+    pids_limit: 128
+    cpus: 0.25
+    mem_limit: 256m
+    memswap_limit: 256m
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "80"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+
+  demo-app:
+    <<: *hardened
+    image: blazorcrm-app:${IMAGE_TAG:?set it in .env}
+    pull_policy: never
+    init: true
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Tenancy__BaseDomain: ${BASE_DOMAIN:?set it in .env}
+      Database__AutoMigrate: "false"
+      DOTNET_gcServer: "0"
+      # Nothing collects telemetry here.
+      OTEL_SDK_DISABLED: "true"
+      AllowedHosts: ${DEMO_SLUG:?set it in .env}.${BASE_DOMAIN:?set it in .env}
+      Demo__Enabled: "true"
+      Demo__TenantSlug: ${DEMO_SLUG:?set it in .env}
+      # The application wants an administrator in another tenant. This one has no host, so nobody can reach it.
+      Tenancy__DefaultTenantSlug: internal
+      Tenancy__DefaultTenantName: Internal
+      Seed__AdminEmail: unused@demo.invalid
+      ReverseProxy__KnownProxies__0: ${DEMO_FRONT_NET:-172.30.81}.10
+      Demo__Sandbox__Enabled: ${DEMO_SANDBOX:-false}
+      Demo__Sandbox__LifetimeMinutes: ${DEMO_SANDBOX_MINUTES:-60}
+      Demo__Sandbox__MaxWorkspaces: ${DEMO_SANDBOX_MAX:-20}
+      Demo__Sandbox__MaxWorkspacesPerAddress: ${DEMO_SANDBOX_MAX_PER_ADDRESS:-5}
+      RateLimiting__SandboxPermitLimit: ${DEMO_SANDBOX_STARTS_PER_HOUR:-10}
+      RateLimiting__DemoPermitLimit: ${DEMO_REQUESTS_PER_MINUTE:-300}
+      RateLimiting__DemoOpenPages: ${DEMO_OPEN_PAGES:-100}
+      RateLimiting__DemoOpenPagesPerAddress: ${DEMO_OPEN_PAGES_PER_ADDRESS:-20}
+    env_file:
+      - ${SECRETS_DIR:-./secrets}/demo-app.env
+      - { path: "${SECRETS_DIR:-./secrets}/demo-bootstrap.env", required: false }
+    volumes: [demo-files:/data/attachments]
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    networks: [demo-front, demo-data]
+    pids_limit: 256
+    cpus: 1.0
+    mem_limit: 512m
+    memswap_limit: 512m
+    depends_on: { demo-db: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 5 -O /dev/null --header \"Host: $$AllowedHosts\" http://127.0.0.1:8080/health/ready"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+
+  demo-db:
+    <<: *hardened
+    image: ${DB_IMAGE:-blazorcrm-postgres:17.12-1}
+    pull_policy: never
+    user: "70:70"
+    environment:
+      POSTGRES_DB: crm
+    env_file: ["${SECRETS_DIR:-./secrets}/demo-db.env"]
+    command: ["postgres", "-c", "max_connections=40", "-c", "shared_buffers=64MB"]
+    volumes:
+      - demo-db:/var/lib/postgresql/data
+      - ./db:/docker-entrypoint-initdb.d:ro
+    tmpfs: ["/tmp:size=16m,mode=1777", "/var/run/postgresql:uid=70,gid=70,mode=0775"]
+    networks: [demo-data]
+    pids_limit: 100
+    cpus: 0.5
+    mem_limit: 256m
+    memswap_limit: 256m
+    stop_grace_period: 30s
+    healthcheck:
+      # As the application's role and over TCP, see compose.yaml.
+      test: ["CMD", "psql", "-h", "127.0.0.1", "-U", "crm_app", "-d", "crm", "-qAtc", "SELECT 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+
+networks:
+  # A network that publishes a port cannot be "internal". So the way out is closed by the TTL of the proxy
+  # above, and without address translation the Internet has no address to answer to.
+  edge:
+    driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }
+    ipam: { config: [{ subnet: "${EDGE_NET:-172.30.83}.0/28", gateway: "${EDGE_NET:-172.30.83}.1" }] }
+  demo-front:
+    internal: true
+    ipam: { config: [{ subnet: "${DEMO_FRONT_NET:-172.30.81}.0/28", ip_range: "${DEMO_FRONT_NET:-172.30.81}.0/29" }] }
+  demo-data:
+    internal: true
+    ipam: { config: [{ subnet: "${DEMO_DATA_NET:-172.30.82}.0/28" }] }
+
+volumes:
+  demo-db:
+  demo-files:

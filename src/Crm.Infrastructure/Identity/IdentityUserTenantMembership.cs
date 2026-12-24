@@ -1,43 +1,37 @@
 namespace Crm.Infrastructure.Identity
 {
     using System;
+    using System.Linq;
     using System.Threading;
     using System.Threading.Tasks;
     using Crm.Application.Common.Multitenancy;
-    using Microsoft.AspNetCore.Identity;
+    using Crm.Infrastructure.Persistence;
+    using Microsoft.EntityFrameworkCore;
 
     public sealed class IdentityUserTenantMembership : IUserTenantMembership
     {
-        private readonly UserManager<IdentityUser> _users;
+        private readonly CrmDbContext _db;
 
-        public IdentityUserTenantMembership(UserManager<IdentityUser> users)
+        public IdentityUserTenantMembership(CrmDbContext db)
         {
-            _users = users;
+            _db = db;
         }
 
         public async Task<bool> IsMemberAsync(string userId, Guid tenantId, CancellationToken ct = default)
+            => await GetMembershipIdAsync(userId, tenantId, ct) is not null;
+
+        public async Task<string?> GetMembershipIdAsync(string userId, Guid tenantId, CancellationToken ct = default)
         {
-            var user = await _users.FindByIdAsync(userId);
-            if (user is null)
-            {
-                return false;
-            }
-
-            var claims = await _users.GetClaimsAsync(user);
-            foreach (var claim in claims)
-            {
-                if (!string.Equals(claim.Type, "tenant", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (Guid.TryParse(claim.Value, out var claimedTenantId) && claimedTenantId == tenantId)
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            // An account belongs to one tenant. Roles are not stored per tenant, so an account with several
+            // memberships would carry its role from one tenant into another; it is refused everywhere.
+            var claims = await _db.UserClaims.AsNoTracking()
+                .Where(c => c.UserId == userId && c.ClaimType == TenantClaims.TenantId)
+                .OrderBy(c => c.Id)
+                .Select(c => new { c.Id, c.ClaimValue })
+                .ToListAsync(ct);
+            return claims.Count > 0 && claims.All(c => Guid.TryParse(c.ClaimValue, out var id) && id == tenantId)
+                ? string.Join(',', claims.Select(c => c.Id))
+                : null;
         }
     }
 }

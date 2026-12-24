@@ -1,44 +1,207 @@
 @page "/"
+@using Crm.Application.Common.Multitenancy
+@using Crm.Application.Dashboard
+@using Crm.Application.Services
+@using Crm.Contracts.Paging
+@using Crm.Domain.Entities
+@inject IDashboardService Figures
+@inject ITaskService Tasks
+@inject ITenantUserDirectory Users
+@implements IDisposable
 
-<h1 class="text-2xl lg:text-[26px] font-semibold tracking-tight mb-4">Dashboard</h1>
+<PageTitle>Dashboard - BlazorCRM</PageTitle>
 
-<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-  <div class="card p-4">
-    <div class="text-sm text-slate-500">Revenue (Won) - this month</div>
-    <div class="mt-1 text-2xl lg:text-3xl font-semibold">$ 48,300</div>
-    <div class="mt-1 text-xs"><span class="text-emerald-600">? 12%</span> vs last month</div>
-  </div>
-  <div class="card p-4">
-    <div class="text-sm text-slate-500">Conversion rate</div>
-    <div class="mt-1 text-2xl lg:text-3xl font-semibold">24.5%</div>
-    <div class="mt-1 text-xs text-slate-500">90-day average</div>
-  </div>
-  <div class="card p-4">
-    <div class="text-sm text-slate-500">Open deals</div>
-    <div class="mt-1 text-2xl lg:text-3xl font-semibold">128</div>
-    <div class="mt-1 text-xs text-slate-500">12 at <span class="chip">Proposal</span></div>
-  </div>
-  <div class="card p-4">
-    <div class="text-sm text-slate-500">Activities due (24h)</div>
-    <div class="mt-1 text-2xl lg:text-3xl font-semibold">9</div>
-    <div class="mt-1 text-xs text-slate-500">3 Calls - 2 Meetings - 4 Emails</div>
+<div class="page-head">
+  <div>
+    <h1>Dashboard</h1>
+    <p class="meta">@DateTime.Now.ToString("dddd, MMMM d")</p>
   </div>
 </div>
 
-<div class="mt-6 grid gap-6 lg:grid-cols-3">
-  <div class="card p-4 lg:col-span-2">
-    <div class="flex items-center justify-between mb-2">
-      <div class="font-medium">Revenue by month</div>
-      <div class="text-xs text-slate-500">Last 12m</div>
+@if (_summary is not { } s)
+{
+  <div class="card loading" role="status"><span class="sr-only">Loading</span><UiSkeleton Style="height:20px;width:40%" /><UiSkeleton Style="height:120px" /></div>
+}
+else
+{
+  <div class="kpis">
+    <div class="card kpi">
+      <div class="meta">Won this month</div>
+      <div class="kpi-value">@Money.Format(s.WonThisMonth, s.Currency)</div>
+      <div class="meta">@Money.Format(s.WonLastMonth, s.Currency) in all of last month</div>
     </div>
-    <div class="h-56 rounded-xl bg-gradient-to-b from-white/60 to-white/20 dark:from-slate-800/40 dark:to-slate-800/10 border border-white/40 dark:border-white/10"></div>
+    <div class="card kpi">
+      <div class="meta">Win rate, 90 days</div>
+      <div class="kpi-value">@WinRate(s)</div>
+      <div class="meta">@s.WonLast90Days won, @s.LostLast90Days lost</div>
+    </div>
+    <div class="card kpi">
+      <div class="meta">Open pipeline</div>
+      <div class="kpi-value">@Money.Format(s.OpenValue, s.Currency)</div>
+      <div class="meta">@s.OpenDeals deals, @Money.Format(s.WeightedValue, s.Currency) weighted</div>
+    </div>
+    <div class="card kpi">
+      <div class="meta">Tasks due this week</div>
+      <div class="kpi-value">@s.TasksDueThisWeek</div>
+      <div class="meta">@(s.OverdueTasks == 0 ? "None overdue" : $"{s.OverdueTasks} overdue")</div>
+    </div>
   </div>
-  <div class="card p-4">
-    <div class="font-medium mb-2">Top owners</div>
-    <ul class="divide-y divide-white/40 dark:divide-white/10">
-      <li class="flex items-center justify-between py-3"><span class="inline-flex items-center gap-2"><span class="h-2.5 w-2.5 rounded-full bg-emerald-500"></span>Jennifer</span><span class="font-semibold">$ 22,400</span></li>
-      <li class="flex items-center justify-between py-3"><span class="inline-flex items-center gap-2"><span class="h-2.5 w-2.5 rounded-full bg-sky-500"></span>Ivan</span><span class="font-semibold">$ 17,900</span></li>
-      <li class="flex items-center justify-between py-3"><span class="inline-flex items-center gap-2"><span class="h-2.5 w-2.5 rounded-full bg-fuchsia-500"></span>Maria</span><span class="font-semibold">$ 12,100</span></li>
-    </ul>
+
+  <div class="split">
+    <div class="stack">
+      <section class="card" aria-labelledby="won-title">
+        <div class="card-head">
+          <h2 id="won-title">Won deals by month</h2>
+          <span class="meta">Last 12 months, @s.Currency</span>
+        </div>
+        <div class="card-body">
+          @if (s.WonByMonth.All(m => m.Won == 0))
+          {
+            <UiEmptyState Title="No won deals yet" Description="Deals marked as won appear here in the month they close." />
+          }
+          else
+          {
+            var top = s.WonByMonth.Max(m => m.Won);
+            <div class="columns" role="list" aria-label="Won deals by month">
+              @foreach (var m in s.WonByMonth)
+              {
+                <div class="column" role="listitem" tabindex="0" aria-label="@($"{m.Month:MMMM yyyy}: {Money.Format(m.Won, s.Currency)}")">
+                  @if (m.Won == top || m == s.WonByMonth[^1])
+                  {
+                    <span class="column-value num">@Money.Short(m.Won, s.Currency)</span>
+                  }
+                  <span class="column-bar" style="--size:@Percent(m.Won, top)"></span>
+                  <span class="column-tip">@m.Month.ToString("MMMM yyyy")<br /><strong>@Money.Format(m.Won, s.Currency)</strong></span>
+                </div>
+              }
+            </div>
+            <div class="column-names" aria-hidden="true">
+              @foreach (var m in s.WonByMonth)
+              {
+                <span><span class="wide-only">@m.Month.ToString("MMM")</span><span class="phone-only">@m.Month.ToString("MMM")[..1]</span></span>
+              }
+            </div>
+          }
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="tasks-title">
+        <div class="card-head">
+          <h2 id="tasks-title">Next tasks</h2>
+          <a class="text-link" href="/tasks">All tasks</a>
+        </div>
+        <div class="card-body">
+          @if (_tasks.Count == 0)
+          {
+            <UiEmptyState Title="Nothing to do" Description="Open tasks appear here, the most urgent date first." />
+          }
+          else
+          {
+            <ul class="rows">
+              @foreach (var t in _tasks)
+              {
+                <li class="row">
+                  <div class="row-main">
+                    <a class="strong text-link" href="/tasks/@t.Id">@t.Title</a>
+                    <div class="meta">@OwnerName(t.OwnerId)</div>
+                  </div>
+                  <DueBadge DueAt="t.DueAt" />
+                </li>
+              }
+            </ul>
+          }
+        </div>
+      </section>
+    </div>
+
+    <div class="stack">
+      <section class="card" aria-labelledby="stages-title">
+        <div class="card-head">
+          <h2 id="stages-title">Open deals by stage</h2>
+          <a class="text-link" href="/deals">Pipeline</a>
+        </div>
+        <div class="card-body">
+          @if (s.OpenByStage.Count == 0)
+          {
+            <UiEmptyState Title="No open deals" />
+          }
+          else
+          {
+            var top = s.OpenByStage.Max(x => x.Value);
+            <ul class="bars">
+              @foreach (var stage in s.OpenByStage)
+              {
+                <li>
+                  <div class="bar-line"><span>@stage.Name <span class="meta">@stage.Count</span></span><span class="num">@Money.Format(stage.Value, s.Currency)</span></div>
+                  <div class="bar-track"><div class="bar-fill" style="--size:@Percent(stage.Value, top)"></div></div>
+                </li>
+              }
+            </ul>
+          }
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="owners-title">
+        <div class="card-head">
+          <h2 id="owners-title">Won by owner</h2>
+          <span class="meta">Last 12 months</span>
+        </div>
+        <div class="card-body">
+          @if (s.TopOwners.Count == 0)
+          {
+            <UiEmptyState Title="No won deals yet" />
+          }
+          else
+          {
+            <ul class="rows">
+              @foreach (var o in s.TopOwners)
+              {
+                <li class="row">
+                  <span class="avatar" aria-hidden="true">@UserAvatar.Initials(OwnerName(o.OwnerId))</span>
+                  <span class="row-main truncate">@OwnerName(o.OwnerId)</span>
+                  <span class="num">@Money.Format(o.Won, s.Currency)</span>
+                </li>
+              }
+            </ul>
+          }
+        </div>
+      </section>
+    </div>
   </div>
-</div>
+
+  @if (s.OtherCurrencyDeals > 0)
+  {
+    <p class="meta" style="margin-top:12px">Amounts are in @s.Currency. @s.OtherCurrencyDeals deals in other currencies are not included.</p>
+  }
+}
+
+@code {
+  private readonly CancellationTokenSource _disposed = new();
+  private DashboardSummary? _summary;
+  private List<TaskItem> _tasks = [];
+  private IReadOnlyList<TenantUser> _users = [];
+
+  protected override async Task OnInitializedAsync()
+  {
+    var ct = _disposed.Token;
+    _users = await Users.GetUsersAsync(ct);
+    var request = new PagedRequest { Page = 1, PageSize = 6, SortBy = nameof(TaskItem.DueAt), SortDir = "asc" };
+    var started = await Tasks.SearchAsync(request, status: Crm.Domain.Enums.TaskStatus.InProgress, ct: ct);
+    var waiting = await Tasks.SearchAsync(request, status: Crm.Domain.Enums.TaskStatus.Todo, ct: ct);
+    _tasks = started.Items.Concat(waiting.Items).OrderBy(t => t.DueAt ?? DateTime.MaxValue).Take(6).ToList();
+    _summary = await Figures.GetSummaryAsync(DateTime.UtcNow, ct);
+  }
+
+  private static string WinRate(DashboardSummary s)
+    => s.WonLast90Days + s.LostLast90Days is var closed and > 0 ? $"{100.0 * s.WonLast90Days / closed:0}%" : "No data";
+
+  private static string Percent(decimal value, decimal top) => $"{(top <= 0 ? 0 : 100 * value / top):0.#}%";
+
+  private string OwnerName(Guid? id) => id is null ? "Unassigned" : _users.FirstOrDefault(u => u.Id == id.ToString())?.DisplayName ?? "Former user";
+
+  public void Dispose()
+  {
+    _disposed.Cancel();
+    _disposed.Dispose();
+  }
+}

@@ -1,0 +1,36 @@
+@using Crm.Web.Services
+
+<section class="card" aria-label="@Title">
+  <div class="card-head"><h2>@Title</h2></div>
+  <div class="card-body">
+    @if (Items.Count == 0)
+    {
+      <p class="meta">None yet.</p>
+    }
+    else
+    {
+      <ul class="rows">
+        @foreach (var item in Items)
+        {
+          <li class="row" @key="item.Id">
+            <div class="row-main">
+              <a class="text-link" href="@item.Href">@item.Title</a>
+              @if (!string.IsNullOrWhiteSpace(item.Detail))
+              {
+                <div class="meta">@item.Detail</div>
+              }
+            </div>
+          </li>
+        }
+      </ul>
+    }
+  </div>
+</section>
+
+@code {
+  [Parameter, EditorRequired]
+  public string Title { get; set; } = string.Empty;
+
+  [Parameter, EditorRequired]
+  public IReadOnlyList<RecordLink> Items { get; set; } = [];
+}

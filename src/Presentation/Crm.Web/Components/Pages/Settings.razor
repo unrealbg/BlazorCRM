@@ -1,11 +1,49 @@
 @page "/settings"
+@using System.Security.Claims
+@using Crm.Application.Common.Multitenancy
+@using Microsoft.Extensions.Options
+@inject IOptions<DemoOptions> Demo
 
-<h1 class="text-2xl font-semibold mb-4">Settings</h1>
-<div class="card p-6">
-  <div class="flex items-center justify-between">
-    <div class="text-sm text-slate-500">Dark mode</div>
-    <button id="toggleTheme2" class="btn btn-muted" @onclick="ToggleTheme">Toggle</button>
-  </div>
+<PageTitle>Settings - BlazorCRM</PageTitle>
+
+<div class="page-head"><h1>Settings</h1></div>
+
+<div class="stack" style="max-width:640px">
+  <section class="card">
+    <div class="card-head"><h2>Appearance</h2></div>
+    <div class="card-body row">
+      <span class="row-main">Dark mode</span>
+      <button type="button" class="btn" @onclick="ToggleTheme">Switch to @(Theme.IsDark ? "light" : "dark")</button>
+    </div>
+  </section>
+
+  <AuthorizeView>
+    <section class="card">
+      <div class="card-head"><h2>Account</h2></div>
+      <div class="card-body">
+        <dl class="facts">
+          <div><dt>Name</dt><dd>@UserAvatar.Name(context.User)</dd></div>
+          <div><dt>Workspace</dt><dd>@context.User.FindFirst(TenantClaims.TenantName)?.Value</dd></div>
+          <div><dt>Role</dt><dd>@string.Join(", ", context.User.FindAll(ClaimTypes.Role).Select(r => r.Value == "User" ? "Read-only user" : r.Value))</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    @if (context.User.HasClaim(c => c.Type == TenantClaims.SandboxExpires))
+    {
+      var limits = Demo.Value.Sandbox;
+      <section class="card">
+        <div class="card-head"><h2>About this demo workspace</h2></div>
+        <div class="card-body stack">
+          <p>Only you can see this workspace. It is deleted @limits.LifetimeMinutes minutes after it was started, or as soon as you leave. Please do not enter real personal data.</p>
+          <dl class="facts">
+            <div><dt>Records</dt><dd>Up to @limits.MaxRecords, including the sample data</dd></div>
+            <div><dt>Changes</dt><dd>Up to @limits.MaxChanges</dd></div>
+            <div><dt>Files</dt><dd>Up to @limits.MaxFiles, @AttachmentsCard.FormatSize(limits.MaxFileBytes) each and @AttachmentsCard.FormatSize(limits.MaxTotalFileBytes) together</dd></div>
+            <div><dt>Not in the demo</dt><dd>Email, SMS, webhooks and other outside connections, users and roles, and API tokens</dd></div>
+          </dl>
+        </div>
+      </section>
+    }
+  </AuthorizeView>
 </div>
-
-

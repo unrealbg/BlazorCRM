@@ -3,8 +3,11 @@ namespace Crm.Application.Stages
     using FluentValidation;
     using MediatR;
     using Crm.Application.Services;
+    using Crm.Application.Security;
+    using Crm.Application.Common.Behaviors;
     using Crm.Domain.Entities;
 
+    [RequiresPermission(Permissions.Pipelines_Write)]
     public sealed record CreateStage(string Name, int Order, Guid PipelineId) : IRequest<Guid>;
 
     public sealed class CreateStageValidator : AbstractValidator<CreateStage>

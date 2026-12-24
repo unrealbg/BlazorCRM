@@ -1,19 +1,23 @@
 namespace Crm.Infrastructure.Services
 {
     using System.Text;
+    using Crm.Application.Files;
     using Crm.Application.Services;
     using Crm.Contracts.Paging;
     using Crm.Domain.Entities;
+    using Crm.Domain.Enums;
     using Crm.Infrastructure.Persistence;
     using Microsoft.EntityFrameworkCore;
 
     public class EfCompanyService : ICompanyService
     {
-        private readonly CrmDbContext _db;
+        private readonly IDbContextFactory<CrmDbContext> _contexts;
+        private readonly IFileStorage _storage;
 
-        public EfCompanyService(CrmDbContext db)
+        public EfCompanyService(IDbContextFactory<CrmDbContext> contexts, IFileStorage storage)
         {
-            _db = db;
+            _contexts = contexts;
+            _storage = storage;
         }
 
         public async Task<PagedResult<Crm.Application.Companies.Queries.CompanyListItem>> SearchAsync(
@@ -21,14 +25,15 @@ namespace Crm.Infrastructure.Services
             string? industry,
             CancellationToken ct = default)
         {
-            IQueryable<Company> q = _db.Companies.AsNoTracking();
+            await using var db = _contexts.CreateDbContext();
+            IQueryable<Company> q = db.Companies.AsNoTracking();
             if (!string.IsNullOrWhiteSpace(request.Search))
             {
-                var s = request.Search.Trim();
+                var s = request.Search.Trim().ToLowerInvariant();
                 q = q.Where(c =>
-                    EF.Functions.Like(c.Name, $"%{s}%") ||
-                    (c.Industry != null && EF.Functions.Like(c.Industry, $"%{s}%")) ||
-                    (c.Address != null && EF.Functions.Like(c.Address, $"%{s}%"))
+                    c.Name.ToLower().Contains(s) ||
+                    (c.Industry != null && c.Industry.ToLower().Contains(s)) ||
+                    (c.Address != null && c.Address.ToLower().Contains(s))
                 );
             }
 
@@ -57,7 +62,7 @@ namespace Crm.Infrastructure.Services
             var items = await ordered
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
-                .Select(c => new Crm.Application.Companies.Queries.CompanyListItem(c.Id, c.Name, c.Industry))
+                .Select(c => new Crm.Application.Companies.Queries.CompanyListItem(c.Id, c.Name, c.Industry, c.Address))
                 .ToListAsync(ct);
 
             return new PagedResult<Crm.Application.Companies.Queries.CompanyListItem>(items, total, page, pageSize);
@@ -65,14 +70,15 @@ namespace Crm.Infrastructure.Services
 
         public async Task<string[]> GetDistinctIndustriesAsync(string? search = null, CancellationToken ct = default)
         {
-            IQueryable<Company> q = _db.Companies.AsNoTracking();
+            await using var db = _contexts.CreateDbContext();
+            IQueryable<Company> q = db.Companies.AsNoTracking();
             if (!string.IsNullOrWhiteSpace(search))
             {
-                var s = search.Trim();
+                var s = search.Trim().ToLowerInvariant();
                 q = q.Where(c =>
-                    EF.Functions.Like(c.Name, $"%{s}%") ||
-                    (c.Industry != null && EF.Functions.Like(c.Industry, $"%{s}%")) ||
-                    (c.Address != null && EF.Functions.Like(c.Address, $"%{s}%"))
+                    c.Name.ToLower().Contains(s) ||
+                    (c.Industry != null && c.Industry.ToLower().Contains(s)) ||
+                    (c.Address != null && c.Address.ToLower().Contains(s))
                 );
             }
 
@@ -85,52 +91,54 @@ namespace Crm.Infrastructure.Services
 
         public async Task<Company> GetByIdAsync(Guid id, CancellationToken ct = default)
         {
-            var entity = await _db.Companies.FindAsync(new object?[] { id }, ct) ?? throw new KeyNotFoundException("Company not found");
+            await using var db = _contexts.CreateDbContext();
+            var entity = await db.Companies.FindAsync(new object?[] { id }, ct) ?? throw new KeyNotFoundException("Company not found");
             return entity;
         }
 
         public async Task<Company> UpsertAsync(Company company, CancellationToken ct = default)
         {
+            await using var db = _contexts.CreateDbContext();
             if (company.Id == Guid.Empty)
             {
                 company.Id = Guid.NewGuid();
-                await _db.Companies.AddAsync(company, ct);
+                await db.Companies.AddAsync(company, ct);
             }
             else
             {
-                var existing = await _db.Companies.AsTracking().FirstOrDefaultAsync(c => c.Id == company.Id, ct);
+                var existing = await db.Companies.AsTracking().FirstOrDefaultAsync(c => c.Id == company.Id, ct);
                 if (existing is null)
                 {
-                    await _db.Companies.AddAsync(company, ct);
+                    throw new KeyNotFoundException("Company not found");
                 }
-                else
-                {
-                    _db.Entry(existing).CurrentValues.SetValues(company);
-                    existing.Tags = company.Tags;
-                }
+
+                db.Entry(existing).CurrentValues.SetValues(company);
+                existing.Tags = company.Tags;
             }
-            await _db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(ct);
 
             return company;
         }
 
         public async Task<int> BulkAddTagAsync(IEnumerable<Guid> ids, string tag, CancellationToken ct = default)
         {
+            await using var db = _contexts.CreateDbContext();
             var idList = ids.Distinct().ToList();
-            var companies = await _db.Companies.Where(c => idList.Contains(c.Id)).ToListAsync(ct);
+            var companies = await db.Companies.Where(c => idList.Contains(c.Id)).ToListAsync(ct);
             foreach (var c in companies)
             {
                 if (!c.Tags.Any(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)))
                     c.Tags.Add(tag);
             }
 
-            await _db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(ct);
 
             return companies.Count;
         }
 
         public async Task<int> ImportCsvAsync(Stream csvStream, CancellationToken ct = default)
         {
+            await using var db = _contexts.CreateDbContext();
             using var reader = new StreamReader(csvStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
             _ = await reader.ReadLineAsync();
             var toAdd = new List<Company>();
@@ -149,8 +157,8 @@ namespace Crm.Infrastructure.Services
 
             if (toAdd.Count > 0)
             {
-                await _db.Companies.AddRangeAsync(toAdd, ct);
-                await _db.SaveChangesAsync(ct);
+                await db.Companies.AddRangeAsync(toAdd, ct);
+                await db.SaveChangesAsync(ct);
             }
 
             return toAdd.Count;
@@ -158,14 +166,15 @@ namespace Crm.Infrastructure.Services
 
         public async Task<bool> DeleteAsync(Guid id, CancellationToken ct = default)
         {
-            var entity = await _db.Companies.FindAsync(new object?[] { id }, ct);
+            await using var db = _contexts.CreateDbContext();
+            var entity = await db.Companies.FindAsync(new object?[] { id }, ct);
             if (entity is null)
             {
                 return false;
             }
 
-            _db.Companies.Remove(entity);
-            await _db.SaveChangesAsync(ct);
+            db.Companies.Remove(entity);
+            await db.SaveDeletionAsync(_storage, RelatedToType.Company, id, ct);
 
             return true;
         }

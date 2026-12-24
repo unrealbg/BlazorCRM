@@ -1,41 +1,36 @@
 namespace Crm.Web.Components
 {
     using Microsoft.AspNetCore.Components;
-    using Microsoft.JSInterop;
-
-    using System.Threading.Tasks;
 
     public partial class ConfirmModal
     {
-        private bool _open;
+        private Modal _modal = default!;
 
-        [Parameter] 
+        [Parameter]
         public string Title { get; set; } = "Confirm";
 
-        [Parameter] 
+        [Parameter]
         public string Message { get; set; } = "Are you sure?";
 
-        [Parameter] 
+        [Parameter]
         public string ConfirmText { get; set; } = "Yes";
 
-        [Parameter] 
+        [Parameter]
         public string CancelText { get; set; } = "Cancel";
 
-        [Parameter] 
+        [Parameter]
         public EventCallback OnConfirmed { get; set; }
 
-        public void Show() 
-        { 
-            _open = true; StateHasChanged(); 
+        public void Show() => _modal.Show();
+
+        public void Hide() => _modal.Hide();
+
+        private async Task Confirm()
+        {
+            await OnConfirmed.InvokeAsync();
+            Hide();
         }
-        public void Hide() 
-        { 
-            _open = false; StateHasChanged(); 
-        }
-        private async Task Confirm() 
-        { 
-            await OnConfirmed.InvokeAsync(); Hide(); 
-        }
+
         private void Cancel() => Hide();
     }
 }

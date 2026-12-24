@@ -1,4 +1,4 @@
-namespace Crm.Web.Infrastructure
+namespace Crm.Application.Common.Behaviors
 {
     public sealed class PermissionDeniedException : Exception
     {
